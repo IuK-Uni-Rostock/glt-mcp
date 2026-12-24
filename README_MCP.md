@@ -128,7 +128,7 @@ matching tools itself; you do not need to know any data point IDs.
 > **👤 You:** The lecture hall in building 12345678 was too cold this morning. What happened?
 >
 > 🔧 `search_datapoints(search_term="Hörsaal")`<br>
-> 🔧 `trend_chart(dpids=["G900001", "G900002"], from_time="-24h")`<br>
+> 🔧 `export_trends(dpids=["G900001", "G900002"], from_time="-24h")`<br>
 > 🔧 `show_schedule(dpid="G900003")`
 >
 > **🤖 Assistant:** The ventilation started too late for the first lecture:
@@ -140,8 +140,18 @@ matching tools itself; you do not need to know any data point IDs.
 > | 10:00 | 20.7 °C | 23.0 °C |
 >
 > According to the time programme G900003, the system only switches on at **07:45** from Monday to
-> Friday. The room therefore took until about 10:00 to warm up. The chart is stored in the
-> folder `ausgabe`.
+> Friday. The room therefore took until about 10:00 to warm up.
+
+> **👤 You:** Draw me a small chart of this.
+>
+> 🔧 `trend_chart(dpids=["G900001", "G900002"], from_time="21.12.2026 04:00", to_time="21.12.2026 12:00", title="Lecture hall, Monday morning")`
+>
+> **🤖 Assistant:** Here is the chart. The supply air temperature jumps at 07:45, the room follows
+> slowly:
+>
+> <img src="docs/example_chart.png" alt="Line chart from 04:00 to 12:00: supply air jumps from 17 to about 25 °C at 07:45, room temperature rises from 17 to 21 °C by noon" width="700">
+>
+> The image and a CSV file with the values are stored in the folder `ausgabe`.
 
 > **👤 You:** Is it warm enough now?
 >

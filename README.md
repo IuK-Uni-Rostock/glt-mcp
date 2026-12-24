@@ -399,6 +399,7 @@ differ. Login, data points and trend values are basic functions and should be th
 | `ausgabe/` | Output folder for all results |
 | `certificate/` | Optional CA files, normally not needed |
 | `tools/` | Helper scripts |
+| `docs/` | Images for the documentation |
 
 > [!NOTE]
 > The detailed API description `API-Documentation.md` is not part of the public repository because it is
