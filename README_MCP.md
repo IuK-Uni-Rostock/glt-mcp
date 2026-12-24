@@ -338,6 +338,7 @@ Building blocks:
 - `_error_text(fn)` – runs `fn` in a thread and returns a `RuntimeError` as text.
 - `_period(from_time, to_time)`, `_dp_info(dpid)`, `_trend_reduced(...)`, `_properties()`.
 
-Only add new API paths to `READ_ONLY_GET` after checking them in `API-Documentation.md`.
+Only add new API paths to `READ_ONLY_GET` after checking them in `API-Documentation.md`
+(not part of the public repository because it is derived from the vendor's source code).
 Caution: in Qanteon, some GET calls can also trigger actions
 (e.g. `/api/reinitdev`, network scans).

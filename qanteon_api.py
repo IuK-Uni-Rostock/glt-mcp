@@ -17,7 +17,7 @@ TLS verification (one of the two):
   zertifikat    = file with trusted CA certificates
 
 Password order: INI "passwort" -> environment variable QANTEON_PASSWORD -> prompt.
-See README.txt and API-Documentation.md.
+See README.txt and API-Documentation.md (the latter is not part of the public repository).
 
 German on purpose, because existing settings, exports and evaluations depend on it: the INI
 keys and the column names, fixed values and file names of the CSV files. The former German
@@ -877,7 +877,7 @@ def main():
                 not any(r.fullmatch(get_path) for r in READ_ONLY_GET):
             sys.exit(f"Rejected: {get_path} is not on the list of pure read functions.\n"
                      "In this API, GET calls can also trigger actions (e.g. restarting a device).\n"
-                     "Permitted paths: see READ_ONLY_GET in qanteon_api.py and API-Documentation.md.")
+                     "Permitted paths: see READ_ONLY_GET in qanteon_api.py.")
         if any("=" not in kv for kv in a.param):
             sys.exit("Please specify --param as key=value")
     spec_body = None

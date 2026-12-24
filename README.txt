@@ -16,7 +16,10 @@ The program is not tied to a specific installation. For each BMS, only the
 address, the user and the certificate fingerprint are entered in qanteon.ini.
 Several BMSs are possible (see "Several BMSs").
 
-The detailed API description is in  API-Documentation.md  (in German).
+The detailed API description is in  API-Documentation.md. This file is not
+part of the public repository because it is derived from the vendor's source
+code. Without it, the permitted read paths are listed under READ_ONLY_GET in
+qanteon_api.py.
 
 The adapter for AI assistants (qanteon_mcp.py) is described in README_MCP.md.
 
@@ -302,7 +305,7 @@ qanteon.sh  (your own calls: open a terminal and change to the folder)
         (always write relative values such as -30d with = )
     ./qanteon.sh trend G0000123 --mode bounds
     ./qanteon.sh get /api/trendlogs --param limit=50
-    More examples: API-Documentation.md, section 9.
+    More examples: API-Documentation.md, section 9 (not in the repository).
 
 
 ------------------------------------------------------------------------------
