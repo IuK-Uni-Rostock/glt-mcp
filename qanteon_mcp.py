@@ -8,28 +8,29 @@ qanteon_mcp.py - MCP server for the Qanteon API client.
 
 Logs in to the BMS (building management system, German: GLT) at startup (settings from
 qanteon.ini, section [glt] or as given by the environment variable QANTEON_GLT) and provides
-the functions of the start scripts 1_ to 6_ as MCP tools:
+the functions of the start scripts 1_ to 16_ as MCP tools (same numbers, all read-only):
 
-  1 test_connection      check certificate/fingerprint + server info
-  2 search_datapoints    search data points or list the first page
-  3 show_datapoint       show a single data point (with trend info)
-  4 query_trend          period of the trend data + optional CSV export
-  5 create_inventory     all data points and trend logs as CSV
-  6 read_live_values     read live values from the automation stations
+Basic functions:
+   1 test_connection                  check certificate/fingerprint + server info
+   2 search_datapoints                search data points or list the first page
+   3 show_datapoint                   show a single data point (with trend info)
+   4 query_trend                      period of the trend data + optional CSV export
+   5 create_inventory                 all data points and trend logs as CSV
+   6 read_live_values                 read live values from the automation stations
 
-Plant images (schematics, read-only):
-    search_plant_images              search plant images by name (label + GUID)
-    find_plant_images_for_datapoint  find plant images that contain a data point
-    list_plant_image_datapoints      list the data points of a plant image
-    draw_plant_image                 redraw a plant image as SVG (optionally highlight a data point)
+Further evaluations:
+   7 export_trends                    trend values of several data points as one CSV
+   8 trend_chart                      trend chart of 1-6 data points as PNG (default: chart mode of the BMS)
+   9 show_schedule                    weekly schedule and exceptions of a time programme (BACnet schedule)
+  10 read_messages                    alarms and messages of the last hours
+  11 search_properties                properties/buildings (number, address, data point count), also for a dpid
+  12 query_consumption                consumption (and costs) from the EMS by building/consumption point and medium
 
-Further evaluations (read-only):
-    export_trends      trend values of several data points as one CSV (like 7_create_export.sh)
-    trend_chart        trend chart of 1-6 data points as PNG (default: chart mode of the BMS)
-    show_schedule      weekly schedule and exceptions of a time programme (BACnet schedule)
-    read_messages      alarms and messages of the last hours
-    search_properties  properties/buildings (number, address, data point count), also for a dpid
-    query_consumption  consumption (and costs) from the EMS by building/consumption point and medium
+Plant images (schematics):
+  13 search_plant_images              search plant images by name (label + GUID)
+  14 find_plant_images_for_datapoint  find plant images that contain a data point
+  15 list_plant_image_datapoints      list the data points of a plant image
+  16 draw_plant_image                 redraw a plant image as SVG (optionally highlight a data point)
 
 The session stays open while the server is running; if it expires (HTTP 401), the server
 logs in again automatically. It logs out on exit.
