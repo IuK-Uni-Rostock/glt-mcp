@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "qanteon": {
+      "command": "uv",
+      "args": ["run", "--quiet", "--script", "./qanteon_mcp.py"]
+    }
+  }
+}

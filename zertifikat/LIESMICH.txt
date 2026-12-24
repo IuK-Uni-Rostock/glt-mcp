@@ -1,0 +1,4 @@
+Optional: Hier kann eine Datei mit CA-Zertifikaten abgelegt werden, wenn statt des
+Fingerabdrucks per CA geprueft werden soll. Dann in qanteon.ini im Abschnitt der GLT
+eintragen:  zertifikat = zertifikat\<datei>.crt
+Nur .crt-Dateien verwenden, niemals .key-Dateien!

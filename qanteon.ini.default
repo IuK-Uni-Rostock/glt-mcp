@@ -1,0 +1,43 @@
+; ==========================================================================
+;  Qanteon-API-Client - Einstellungen (Vorlage ohne Passwort)
+;  Kopieren nach qanteon.ini und anpassen.
+;  Diese Datei mit einem Texteditor bearbeiten und speichern.
+;  Zeilen, die mit ; beginnen, sind Kommentare.
+;  Je GLT ein Abschnitt in eckigen Klammern. Standard ist [glt].
+; ==========================================================================
+
+[glt]
+
+; ---> ADRESSE DER GLT eintragen (IP oder Name, ohne https://), z. B. 10.1.2.3
+host =
+
+; ---> BENUTZERNAME eintragen (derselbe wie an der Qanteon-Oberflaeche)
+benutzer =
+
+; ---> PASSWORT: am besten LEER lassen. Dann fragt das Programm bei jedem Start
+;      danach (die Eingabe ist unsichtbar, einfach tippen und Enter druecken).
+;      Nur fuer automatische Abrufe (z. B. Aufgabenplanung) hier eintragen -
+;      dann steht es im Klartext in dieser Datei! Datei entsprechend schuetzen.
+;      MCP-Server (qanteon_mcp.py): kann nicht nachfragen - Passwort ueber die
+;      Umgebungsvariable QANTEON_PASSWORD uebergeben oder hier eintragen.
+passwort =
+
+; Fingerabdruck des GLT-Zertifikats. NICHT von Hand ausfuellen -
+; wird von 1_Verbindung_testen.sh nach Rueckfrage eingetragen.
+fingerabdruck =
+
+; Wartezeit pro Anfrage in Sekunden
+timeout = 60
+
+
+; --------------------------------------------------------------------------
+; Weitere GLTs: Abschnitt kopieren, Namen aendern und mit --glt NAME aufrufen,
+; z. B.  ./qanteon.sh --glt testanlage info
+; Das Semikolon am Zeilenanfang entfernen, damit der Abschnitt gilt.
+; --------------------------------------------------------------------------
+;[testanlage]
+;host =
+;benutzer =
+;passwort =
+;fingerabdruck =
+;timeout = 60

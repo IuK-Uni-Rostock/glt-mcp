@@ -1,0 +1,33 @@
+# Zugangsdaten: niemals einchecken (Vorlage: qanteon.ini.default)
+qanteon.ini
+qanteon.ini.*
+!qanteon.ini.default
+.env
+.env.*
+
+# GLT-Zertifikat der eigenen Anlage
+zertifikat/*
+!zertifikat/LIESMICH.txt
+
+# Signal: Nachrichten, Telefonnummern, Kennungen
+signal/
+
+# Abgerufene GLT-Daten, Berichte und Exporte
+ausgabe/
+
+# Lokale Claude-Code-Dateien
+.claude/
+
+# Python und macOS
+__pycache__/
+*.pyc
+.venv/
+.DS_Store
+
+# Nicht zur Weitergabe: API-Dokumentation (aus Hersteller-Quellcode erarbeitet)
+API-Dokumentation.html
+API-Dokumentation.md
+
+# LSF-Abgleich: kann Zeitprogramme in der GLT schreiben
+tools/lsf_zeitprogramm.py
+tools/lsf_zeitprogramm.json

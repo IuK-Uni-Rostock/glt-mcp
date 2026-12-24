@@ -1,0 +1,5 @@
+# Exportliste: eine Datenpunkt-ID je Zeile (Spalte dpid aus dem Inventar).
+# Zeilen mit # am Anfang werden ignoriert. Text hinter der ID ist erlaubt, z. B.:
+#   G22830   Waermemengenzaehler Heizung
+# Alternativ die Inventar-CSV in Excel filtern und als "exportliste.csv" in diesen
+# Ordner speichern (Excel: Speichern unter -> CSV UTF-8 oder CSV Trennzeichen-getrennt).

@@ -1,0 +1,307 @@
+﻿==============================================================================
+  Qanteon-API-Client  -  Kurzanleitung
+  Lese-Zugriff auf die REST-API von Qanteon-GLTs (Kieback&Peter)
+  Version 1.4.1, Stand 04.12.2026
+==============================================================================
+
+Was ist das?
+------------
+Ein kleines Programm, das sich an einer Qanteon-GLT anmeldet und Datenpunkte,
+Werte und Trend-/Zählerdaten über die REST-API abfragt. Es ändert nichts an
+der GLT. Es läuft mit einem mitgelieferten "Embedded Python" - auf dem Rechner
+muss nichts installiert werden.
+
+Das Programm ist an keine bestimmte Anlage gebunden. Pro GLT werden nur
+Adresse, Benutzer und der Fingerabdruck des Zertifikats in qanteon.ini
+eingetragen. Mehrere GLTs sind möglich (siehe "Mehrere GLTs").
+
+Die ausführliche API-Beschreibung steht in  API-Dokumentation.html
+(per Doppelklick im Browser öffnen, funktioniert auch offline).
+
+
+Inhalt des Ordners
+------------------
+  0_Python_einrichten.cmd     einmalig: richtet Python im Ordner "python" ein
+  1_Verbindung_testen.cmd     Zertifikat prüfen, Anmeldung testen, Serverinfo
+  2_Datenpunkte_suchen.cmd    Datenpunkte nach Suchbegriff finden
+  3_Datenpunkt_anzeigen.cmd   einen Datenpunkt mit allen Details anzeigen
+  4_Trend_abfragen.cmd        Trend-/Zählerwerte eines Datenpunkts abrufen
+  5_Inventar_erstellen.cmd    ALLE Datenpunkte und Trendlogs als CSV für Excel
+  6_Export_erstellen.cmd      Trend-/Zählerwerte mehrerer Datenpunkte als CSV
+  7_Istwerte_lesen.cmd        aktuelle Werte live aus den Automationsstationen
+  exportliste.txt             Liste der Datenpunkte für Export und Istwerte
+  qanteon.cmd                 Aufruf mit eigenen Parametern (für Fortgeschrittene)
+  qanteon.ini                 EINSTELLUNGEN: Adresse, Benutzername, Passwort
+  qanteon_api.py              das eigentliche Programm
+  API-Dokumentation.html      Beschreibung der REST-API
+  python\                     wird in Schritt 1 mit Python gefüllt
+  ausgabe\                    hier landen die Ergebnisse als JSON-Dateien
+  zertifikat\                 optional, normalerweise nicht nötig
+  tools\                      Hilfsskript für Schritt 1
+
+
+------------------------------------------------------------------------------
+SCHRITT 1: Python einrichten (einmalig)
+------------------------------------------------------------------------------
+Variante A - Rechner MIT Internet (z. B. Laptop):
+  Doppelklick auf  0_Python_einrichten.cmd
+  -> lädt das offizielle Embedded Python 3.13.16 von python.org und entpackt
+     es in den Ordner "python". Am Ende steht "OK: Python 3.13.16 ...".
+  Danach kann der GESAMTE Ordner auf einen Rechner ohne Internet kopiert werden.
+
+Variante B - Rechner OHNE Internet:
+  1. Auf einem anderen Rechner diese Datei herunterladen (NICHT entpacken):
+       https://www.python.org/ftp/python/3.13.16/python-3.13.16-embed-amd64.zip
+  2. Die ZIP-Datei in diesen Ordner legen (neben 0_Python_einrichten.cmd).
+  3. Doppelklick auf  0_Python_einrichten.cmd
+
+Hinweis: Wenn Windows beim Start einer .cmd-Datei "Der Computer wurde durch
+Windows geschützt" meldet: "Weitere Informationen" -> "Trotzdem ausführen".
+Besser vorher: Rechtsklick auf die heruntergeladene Paket-ZIP -> Eigenschaften
+-> Haken bei "Zulassen" setzen -> OK, und erst dann entpacken.
+
+
+------------------------------------------------------------------------------
+SCHRITT 2: Adresse, Benutzername und Passwort eintragen   <-- WICHTIG
+------------------------------------------------------------------------------
+Die Datei  qanteon.ini  mit Rechtsklick -> "Bearbeiten" (bzw. "Öffnen mit"
+-> Editor) öffnen. Im Abschnitt [glt] stehen diese Zeilen:
+
+    host =
+    benutzer =
+    passwort =
+    fingerabdruck =
+
+ADRESSE:
+  Hinter "host =" die IP-Adresse (oder den Namen) der GLT, ohne https://
+
+    host = 10.1.2.3
+
+BENUTZERNAME:
+  Hinter "benutzer =" den GLT-Benutzernamen eintragen, also denselben,
+  mit dem du dich an der Qanteon-Weboberfläche dieser GLT anmeldest:
+
+    benutzer = mmustermann
+
+PASSWORT - zwei Möglichkeiten:
+
+  a) EMPFOHLEN: "passwort =" leer lassen.
+     Dann fragt das Programm bei jedem Start im schwarzen Fenster:
+
+        Passwort für mmustermann@10.1.2.3:
+
+     Passwort eintippen und Enter drücken. Die Eingabe ist UNSICHTBAR
+     (es erscheinen keine Sternchen) - das ist normal.
+     Einfügen mit Rechtsklick funktioniert ebenfalls.
+
+  b) Nur für automatische Abrufe ohne Benutzereingabe (z. B. Aufgabenplanung):
+     Passwort direkt eintragen:
+
+        passwort = MeinGeheimesPasswort
+
+     ACHTUNG: Es steht dann im Klartext in der Datei. Ordnerrechte so setzen,
+     dass nur berechtigte Personen sie lesen können, und am besten einen
+     eigenen GLT-Benutzer nur mit Leserechten verwenden.
+
+  (Alternative für Profis: Umgebungsvariable QANTEON_PASSWORD setzen.)
+
+FINGERABDRUCK:  leer lassen - wird in Schritt 3 automatisch eingetragen.
+
+Datei speichern (Strg+S) und schließen.
+Leerzeichen am Anfang/Ende werden ignoriert. Anführungszeichen NICHT setzen.
+
+
+------------------------------------------------------------------------------
+SCHRITT 3: Verbindung testen und Zertifikat bestätigen (einmalig je GLT)
+------------------------------------------------------------------------------
+Voraussetzung: Der Rechner erreicht die GLT (z. B. über das VPN).
+
+Doppelklick auf  1_Verbindung_testen.cmd
+
+Teil 1 zeigt das Zertifikat der GLT, unter anderem:
+
+    SHA-256          : 4A:7C:...:E1
+
+Jede GLT hat ihr eigenes Zertifikat. Damit sicher ist, dass du wirklich mit
+DEINER GLT sprichst, vergleichst du diesen Wert einmalig mit dem Wert, den die
+GLT selbst anzeigt. Dazu per PuTTY auf der GLT anmelden und eingeben:
+
+    openssl s_client -connect 127.0.0.1:443 </dev/null 2>/dev/null | openssl x509 -noout -fingerprint -sha256
+
+Stimmen beide Werte überein, im Fenster  j  eingeben und Enter drücken.
+Der Fingerabdruck steht danach in qanteon.ini und wird bei jeder Verbindung
+geprüft. Diese Frage kommt dann nicht wieder.
+
+(Ohne PuTTY-Zugang: Im Browser auf das Schloss/die Zertifikatswarnung klicken
+ -> Zertifikat anzeigen -> SHA-256-Fingerabdruck vergleichen.)
+
+Teil 2 meldet sich an und zeigt die Serverinfo:
+
+    # angemeldet als mmustermann (userid=..., session_id=...)
+    # HTTP 200 OK
+    { ...Versionsinformationen... }
+
+Typische Fehler:
+  "Login fehlgeschlagen: HTTP 403"  -> Benutzer oder Passwort falsch
+  "Login fehlgeschlagen: HTTP 420"  -> Passwort muss an der Oberfläche geändert werden
+  "Login fehlgeschlagen: HTTP 421"  -> zu viele offene Sitzungen, kurz warten
+  "Login fehlgeschlagen: HTTP 423"  -> Benutzer gesperrt
+  "Keine Verbindung ..."            -> GLT nicht erreichbar (VPN? IP richtig?)
+  "Noch kein Zertifikat hinterlegt" -> Schritt 3 wiederholen und mit j bestätigen
+  "Fingerabdruck stimmt nicht"      -> unter der Adresse antwortet eine andere GLT,
+                                       das Zertifikat wurde erneuert - oder jemand
+                                       hängt sich dazwischen. Erst klären, dann ggf.
+                                       qanteon.cmd zertifikat --uebernehmen
+
+
+------------------------------------------------------------------------------
+SCHRITT 4: Überblick verschaffen - Inventar
+------------------------------------------------------------------------------
+5_Inventar_erstellen.cmd
+    Ruft alle Datenpunkte (mit Trend- und Meldungsinfos) ab und schreibt in
+    den Ordner "ausgabe":
+      inventar_<glt>_<datum>_datenpunkte.csv   eine Zeile je Datenpunkt
+      inventar_<glt>_<datum>_trends.csv        nur Datenpunkte mit Trend
+      inventar_<glt>_<datum>_datenpunkte.json  Rohdaten
+    Trendspalten:
+      trend_art              GLT-Trend (zeichnet die GLT auf) oder
+                             extern (BACnet-TrendLog-Objekt im Automationsgerät)
+      trend_aufzeichnung_ab  Beginn der Aufzeichnung; "kein Zeitfenster" =
+                             zeichnet durchgehend auf (an der GLT beobachtet)
+      trend_aufzeichnung_bis "unbegrenzt" = läuft weiter, leer = nicht gesetzt
+    Die CSV-Dateien öffnen sich per Doppelklick in Excel. Am besten gleich
+    "Daten -> Filtern" einschalten und nach Text, Typ oder Gerät filtern.
+    Wichtige Spalten: dpid (die ID für alle weiteren Abfragen), std_text
+    (Anlagenkennzeichnung), dp_type, bacnet_objekttyp, device_id,
+    object_instance. Bei Datenpunkten mit Trend steht die Trendinfo in einer
+    eigenen Spalte.
+    Die Abfrage läuft seitenweise mit kurzen Pausen und belastet die GLT kaum.
+
+
+------------------------------------------------------------------------------
+SCHRITT 5: Gezielt abfragen
+------------------------------------------------------------------------------
+2_Datenpunkte_suchen.cmd
+    Suchbegriff eingeben (z. B. Zähler, kWh, Wärmemenge). Ergebnis im Fenster
+    und vollständig in  ausgabe\suche.json . Dort steht zu jedem Datenpunkt
+    die ID (beginnt mit G).
+
+3_Datenpunkt_anzeigen.cmd
+    Datenpunkt-ID eingeben -> alle Details inkl. Trendinformationen.
+    Ergebnis in  ausgabe\dp_<ID>.json
+
+4_Trend_abfragen.cmd
+    Datenpunkt-ID eingeben. Zuerst wird angezeigt, von wann bis wann Trend-
+    daten vorhanden sind. Danach Zeitraum eingeben -> CSV-Datei
+    ausgabe\trend_<ID>.csv
+
+6_Export_erstellen.cmd   (mehrere Datenpunkte auf einmal)
+    1. Festlegen, welche Datenpunkte exportiert werden - eine der beiden:
+       a) exportliste.txt mit dem Editor öffnen, je Zeile eine dpid eintragen
+          (z. B. G22830), speichern.
+       b) Die Inventar-CSV in Excel filtern (z. B. alle Zähler) und als
+          exportliste.csv in den Paketordner speichern
+          (Speichern unter -> "CSV UTF-8" oder "CSV (Trennzeichen-getrennt)").
+          Ist exportliste.csv vorhanden, wird sie bevorzugt verwendet.
+    2. 6_Export_erstellen.cmd starten, Zeitraum eingeben.
+    3. Ergebnis: ausgabe\export_<glt>_<datum>.csv
+
+7_Istwerte_lesen.cmd
+    Liest die aktuellen Werte direkt aus den BACnet-Geräten (wie das
+    Eigenschaften-Fenster der Oberfläche): Wert, Einheit, Status-Flags,
+    Zuverlässigkeit, Außer-Betrieb. IDs eingeben oder exportliste verwenden.
+    Ergebnis: ausgabe\istwerte_<glt>_<datum>.csv
+    Jeder Wert ist eine Live-Abfrage am Gerät. Deshalb höchstens 200 Datenpunkte
+    je Lauf (änderbar mit --max) und kurze Pausen dazwischen.
+    Alle BACnet-Eigenschaften eines Punkts:
+        qanteon.cmd istwert G15585 --alle-eigenschaften
+
+Zeitangaben (Von/Bis):
+    01.11.2026            Tagesbeginn 00:00 Uhr
+    01.11.2026 06:00      mit Uhrzeit
+    -7d / -12h / -30m     relativ: vor 7 Tagen / 12 Stunden / 30 Minuten
+    jetzt                 aktueller Zeitpunkt (Standard für "Bis")
+    "Bis" mit reinem Datum schließt den ganzen Tag ein:
+    Von 01.11.2026 bis 30.11.2026 = der komplette November.
+
+Spalten der Export-CSV (eine Zeile je gespeichertem Wert):
+    dpid, std_text, bms_text   Datenpunkt und Bezeichnung
+    zeit                       Ortszeit des Rechners (TT.MM.JJJJ hh:mm:ss)
+    zeit_utc                   dieselbe Zeit in UTC
+    zeitstempel_ms             Rohwert der GLT (Unix-Zeit in Millisekunden)
+    wert                       Messwert bzw. Zählerstand (Dezimalkomma)
+    differenz                  Änderung zum vorherigen Wert desselben
+                               Datenpunkts = bei Zählern der Verbrauch
+    typ, p, g, r, c            Rohfelder der GLT (Bedeutung von p/g/r/c ist
+                               nicht dokumentiert; c ist beim ersten Wert "S",
+                               sonst meist "N")
+    Die Datei öffnet sich per Doppelklick in Excel und eignet sich direkt für
+    Pivot-Tabellen oder Power BI.
+
+qanteon.cmd  (eigene Aufrufe: Fenster mit "cmd" öffnen, in den Ordner wechseln)
+    qanteon.cmd --help
+    qanteon.cmd datapoints --limit 20
+    qanteon.cmd --out ausgabe\alle.json datapoints --all
+    qanteon.cmd inventar
+    qanteon.cmd istwert G15585 G22830
+    qanteon.cmd datapoints --filter plantimage::<guid>   (Datenpunkte eines Anlagenbilds)
+    qanteon.cmd export G22830 G22831 --von 01.11.2026 --bis 30.11.2026
+    qanteon.cmd export --liste exportliste.txt --von=-30d
+        (relative Angaben wie -30d immer mit = schreiben)
+    qanteon.cmd trend G0000123 --mode bounds
+    qanteon.cmd get /api/trendlogs --param limit=50
+    Weitere Beispiele: API-Dokumentation.html, Abschnitt 8.
+
+
+------------------------------------------------------------------------------
+Mehrere GLTs
+------------------------------------------------------------------------------
+In qanteon.ini für jede weitere GLT einen eigenen Abschnitt anlegen
+(Vorlage [testanlage] steht unten in der Datei, Semikolons entfernen):
+
+    [testanlage]
+    host = 192.168.2.82
+    benutzer = mmustermann
+    fingerabdruck =
+
+Aufruf mit dem Abschnittsnamen:
+    Startdateien:  im cmd-Fenster  1_Verbindung_testen.cmd testanlage
+                   (oder Verknüpfung anlegen und "testanlage" hinten anhängen)
+    qanteon.cmd:   qanteon.cmd --glt testanlage info
+Ohne Angabe wird immer der Abschnitt [glt] verwendet.
+
+
+------------------------------------------------------------------------------
+Auswirkungen auf die laufende GLT / Sicherheit
+------------------------------------------------------------------------------
+- Das Programm liest nur. Es sendet ausschließlich:
+    POST /api/login             Anmeldung
+    PUT  /api/sessions/<nr>     Abmeldung der eigenen Sitzung
+    GET  /api/...               Abfragen (Istwerte: GET /api/bacprops liest
+                                live aus dem Gerät, wie die Oberfläche)
+    PUT  /api/datapoints        nur Befehl "spec": laut GLT-Code eine reine
+                                Mehrfachabfrage (ohne Datenpunkt-ID im Pfad)
+  Schreibende Aufrufe sind nicht eingebaut.
+- In dieser API können auch GET-Aufrufe Aktionen auslösen (z. B. Neustart eines
+  BACnet-Geräts). Der Befehl "get" lässt deshalb nur eine feste Liste von
+  Lesepfaden zu und lehnt alles andere ab, bevor etwas gesendet wird.
+- Zusätzlicher Schutz: einen GLT-Benutzer NUR MIT LESERECHTEN verwenden.
+- Jede Anmeldung öffnet auf der GLT eine Sitzung (mit eigenem Arbeitsprozess).
+  Das Programm meldet sich nach jedem Aufruf wieder ab. Steht am Ende
+  "WARNUNG: Abmeldung nicht bestaetigt", bleibt die Sitzung bis zum Zeitablauf
+  offen. Mit  qanteon.cmd sessions  lässt sich prüfen, ob sich Sitzungen sammeln.
+- Für automatische Abrufe (Aufgabenplanung): nicht öfter als alle paar Minuten,
+  und nie mehrere Aufrufe gleichzeitig starten.
+- Lange Listen (Suche, --all) werden seitenweise mit kurzer Pause abgerufen.
+  Bei auffälligen Antworten der GLT bricht das Blättern von selbst ab.
+- Die Verbindung zur GLT geht immer direkt, ein in Windows eingestellter
+  Proxy wird bewusst nicht verwendet.
+- Benutzername und Passwort werden nur verschlüsselt (HTTPS) und erst nach
+  erfolgreicher Prüfung des Fingerabdrucks an die GLT übertragen und nirgends
+  gespeichert - außer du trägst das Passwort selbst in qanteon.ini ein.
+- Die API wurde an einer Qanteon-GLT von 2026 ermittelt. Bei anderen
+  Softwareständen können einzelne Endpunkte abweichen; Anmeldung, Datenpunkte
+  und Trendwerte sind Grundfunktionen und sollten überall gleich sein.
+- Statt Fingerabdruck kann auch per CA-Datei geprüft werden
+  ("zertifikat = ..." in qanteon.ini, siehe zertifikat\LIESMICH.txt).
+  NIEMALS .key-Dateien von der GLT kopieren oder weitergeben.
