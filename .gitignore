@@ -1,33 +1,33 @@
-# Zugangsdaten: niemals einchecken (Vorlage: qanteon.ini.default)
+# Credentials: never commit (template: qanteon.ini.default)
 qanteon.ini
 qanteon.ini.*
 !qanteon.ini.default
 .env
 .env.*
 
-# GLT-Zertifikat der eigenen Anlage
-zertifikat/*
-!zertifikat/LIESMICH.txt
+# BMS certificate of your own installation
+certificate/*
+!certificate/README.txt
 
-# Signal: Nachrichten, Telefonnummern, Kennungen
+# Signal: messages, phone numbers, identifiers
 signal/
 
-# Abgerufene GLT-Daten, Berichte und Exporte
+# Retrieved BMS data, reports and exports
 ausgabe/
 
-# Lokale Claude-Code-Dateien
+# Local Claude Code files
 .claude/
 
-# Python und macOS
+# Python and macOS
 __pycache__/
 *.pyc
 .venv/
 .DS_Store
 
-# Nicht zur Weitergabe: API-Dokumentation (aus Hersteller-Quellcode erarbeitet)
+# Not for distribution: API documentation (derived from vendor source code)
 API-Dokumentation.html
-API-Dokumentation.md
+API-Documentation.md
 
-# LSF-Abgleich: kann Zeitprogramme in der GLT schreiben
+# LSF synchronisation: can write time programmes to the BMS
 tools/lsf_zeitprogramm.py
 tools/lsf_zeitprogramm.json

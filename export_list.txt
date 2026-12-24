@@ -1,0 +1,5 @@
+# Export list: one data point ID per line (column dpid from the inventory).
+# Lines starting with # are ignored. Text after the ID is allowed, e.g.:
+#   G22830   Heat meter heating
+# Alternatively, filter the inventory CSV in Excel and save it as "export_list.csv" in this
+# folder (Excel: Save as -> CSV UTF-8 or CSV delimited).

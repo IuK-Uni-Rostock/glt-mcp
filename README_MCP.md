@@ -1,322 +1,342 @@
-# Qanteon-MCP-Adapter
+# Qanteon MCP Adapter
 
-`qanteon_mcp.py` stellt eine Qanteon-Gebäudeleittechnik (GLT, Kieback&Peter) als
-**MCP-Server** zur Verfügung. KI-Assistenten wie Claude Code oder Claude Desktop können
-damit Datenpunkte suchen, Trends und Verbräuche auswerten, Alarme lesen und Diagramme
-erzeugen – **ausschließlich lesend**. Der Adapter ändert nichts an der GLT.
+`qanteon_mcp.py` makes a Qanteon building management system (BMS, German: GLT;
+Kieback&Peter) available as an **MCP server**. AI assistants such as Claude Code or
+Claude Desktop can use it to search data points, evaluate trends and consumption, read
+alarms and create charts – **strictly read-only**. The adapter does not change anything in
+the BMS.
 
-Er baut auf dem Kommandozeilen-Client `qanteon_api.py` auf und nutzt dieselbe
-Konfiguration (`qanteon.ini`), dieselbe Zertifikatsprüfung und dieselbe Liste
-freigegebener Lesepfade.
+It builds on the command-line client `qanteon_api.py` and uses the same configuration
+(`qanteon.ini`), the same certificate check and the same list of permitted read paths.
 
----
-
-## Inhalt
-
-1. [Voraussetzungen](#voraussetzungen)
-2. [Einrichtung](#einrichtung)
-3. [Werkzeuge im Überblick](#werkzeuge-im-überblick)
-4. [Werkzeuge im Detail](#werkzeuge-im-detail)
-5. [Zeitangaben](#zeitangaben)
-6. [Ausgabedateien und Zwischenspeicher](#ausgabedateien-und-zwischenspeicher)
-7. [Sicherheit](#sicherheit)
-8. [Besonderheiten der GLT](#besonderheiten-der-glt)
-9. [Fehlersuche](#fehlersuche)
-10. [Erweitern](#erweitern)
+> **Note on language:** the adapter is in English. The INI keys and the messages and CSV column
+> names of the underlying client `qanteon_api.py` are German; they are quoted exactly as they
+> appear. German input values such as `jetzt`, `Tag` or `voll` are still accepted.
 
 ---
 
-## Voraussetzungen
+## Contents
 
-- **uv** (Python-Paketmanager): `brew install uv` bzw. <https://docs.astral.sh/uv/>.
-  uv installiert beim ersten Start automatisch Python ≥ 3.10 sowie die Abhängigkeiten
-  `mcp` und `matplotlib` (im Skriptkopf deklariert, keine eigene virtuelle Umgebung nötig).
-- Netzwerkzugang zur GLT (HTTPS, Port 443).
-- Ein GLT-Benutzerkonto mit Leserechten; empfohlen ist ein eigener API-Benutzer.
+1. [Requirements](#requirements)
+2. [Setup](#setup)
+3. [Tools at a glance](#tools-at-a-glance)
+4. [Tools in detail](#tools-in-detail)
+5. [Time specifications](#time-specifications)
+6. [Output files and cache](#output-files-and-cache)
+7. [Security](#security)
+8. [BMS peculiarities](#bms-peculiarities)
+9. [Troubleshooting](#troubleshooting)
+10. [Extending](#extending)
 
-## Einrichtung
+---
 
-### 1. `qanteon.ini` ausfüllen
+## Requirements
 
-Vorlage ohne Passwort: `qanteon.ini.default` → nach `qanteon.ini` kopieren und anpassen.
+- **uv** (Python package manager): `brew install uv` or <https://docs.astral.sh/uv/>.
+  On first start, uv automatically installs Python ≥ 3.10 and the dependencies
+  `mcp` and `matplotlib` (declared in the script header, no separate virtual environment needed).
+- Network access to the BMS (HTTPS, port 443).
+- A BMS user account with read rights; a dedicated API user is recommended.
 
-Abschnitt `[glt]` (Name frei wählbar, siehe `QANTEON_GLT`):
+## Setup
 
-| Schlüssel | Bedeutung |
+### 1. Fill in `qanteon.ini`
+
+Template without a password: copy `qanteon.ini.default` to `qanteon.ini` and adapt it.
+
+Section `[glt]` (name can be chosen freely, see `QANTEON_GLT`):
+
+| Key | Meaning |
 |---|---|
-| `host` | Adresse der GLT, z. B. `10.x.x.x` oder Hostname |
-| `benutzer` | GLT-Benutzername |
-| `passwort` | Passwort – alternativ leer lassen und `QANTEON_PASSWORD` setzen |
-| `fingerabdruck` | SHA-256-Fingerabdruck des Serverzertifikats (Schritt 2) |
-| `zertifikat` | optional: CA-Datei statt Fingerabdruck |
-| `timeout` | optional, Sekunden (Standard 60) |
+| `host` | Address of the BMS, e.g. `10.x.x.x` or host name |
+| `benutzer` | BMS user name |
+| `passwort` | Password – alternatively leave empty and set `QANTEON_PASSWORD` |
+| `fingerabdruck` | SHA-256 fingerprint of the server certificate (step 2) |
+| `zertifikat` | optional: CA file instead of a fingerprint |
+| `timeout` | optional, seconds (default 60) |
 
-Der MCP-Server kann das Passwort **nicht interaktiv abfragen**; es muss in der INI oder
-in der Umgebungsvariablen stehen.
+The MCP server **cannot ask for the password interactively**; it must be in the INI file or
+in the environment variable.
 
-### 2. Zertifikat prüfen (einmalig)
+### 2. Check the certificate (once)
 
 ```bash
-./1_Verbindung_testen.sh
+./1_test_connection.sh
 ```
 
-Zeigt das Zertifikat der GLT und übernimmt nach Bestätigung den Fingerabdruck in die INI.
-Ohne hinterlegten Fingerabdruck (oder CA-Datei) startet der Adapter nicht.
+Shows the certificate of the BMS and, after confirmation, stores the fingerprint in the INI file.
+Without a stored fingerprint (or CA file), the adapter does not start.
 
-### 3. Beim KI-Client registrieren
+### 3. Register with the AI client
 
-**Claude Code** – im Projektordner liegt bereits `.mcp.json`:
+**Claude Code** – the project folder already contains `.mcp.json`:
 
 ```json
 {
   "mcpServers": {
     "qanteon": {
       "command": "uv",
-      "args": ["run", "--quiet", "--script", "/PFAD/ZU/Qanteon-API-Client/qanteon_mcp.py"]
+      "args": ["run", "--quiet", "--script", "./qanteon_mcp.py"]
     }
   }
 }
 ```
 
-Pfad anpassen, Claude Code im Projektordner starten und den Server bestätigen.
-Nach Änderungen an `qanteon_mcp.py`: `/mcp` → `qanteon` → *Reconnect*.
+Start Claude Code in the project folder and approve the server.
+After changes to `qanteon_mcp.py`: `/mcp` → `qanteon` → *Reconnect*.
 
-**Claude Desktop** – denselben Block in `claude_desktop_config.json` unter
-`mcpServers` eintragen, ggf. mit `"env": {"QANTEON_PASSWORD": "…"}`.
+**Claude Desktop** – add the same block to `claude_desktop_config.json` under
+`mcpServers`, but with the full path to `qanteon_mcp.py`, and if necessary with
+`"env": {"QANTEON_PASSWORD": "…"}`.
 
-### Umgebungsvariablen
+### Environment variables
 
-| Variable | Wirkung |
+| Variable | Effect |
 |---|---|
-| `QANTEON_GLT` | INI-Abschnitt der zu verwendenden GLT (Standard `glt`) |
-| `QANTEON_PASSWORD` | Passwort, falls nicht in der INI |
+| `QANTEON_GLT` | INI section of the BMS to be used (default `glt`) |
+| `QANTEON_PASSWORD` | Password, if not in the INI file |
 
-### Test von Hand
+### Manual test
 
 ```bash
-uv run --script qanteon_mcp.py      # startet den Server (stdio); Abbruch mit Strg+C
+uv run --script qanteon_mcp.py      # starts the server (stdio); stop with Ctrl+C
 ```
 
-Auf stderr erscheint `# Qanteon-MCP: angemeldet an GLT [glt]`.
+`# Qanteon-MCP: logged in to BMS [glt]` appears on stderr.
+
+### Running a tool without an AI client
+
+```bash
+uv run --script qanteon_mcp.py call trend_chart dpids=G1390,G650 from_time=-24h
+```
+
+Parameters are given as `name=value`, lists separated by commas or spaces, yes/no values as
+`yes`/`no`. The start scripts `8_create_chart.sh` to `16_draw_plant_image.sh` use this and ask
+for the input interactively. In this mode, a missing password is asked for in the terminal.
 
 ---
 
-## Werkzeuge im Überblick
+## Tools at a glance
 
-| Werkzeug | Zweck |
+| Tool | Purpose |
 |---|---|
-| `verbindung_testen` | Zertifikat/Fingerabdruck prüfen, Anmeldung, Serverversion |
-| `datenpunkte_suchen` | Datenpunkte per Volltext finden |
-| `datenpunkt_anzeigen` | einen Datenpunkt mit Trendinformationen anzeigen |
-| `trend_abfragen` | Zeitraum der Trenddaten + CSV-Export eines Datenpunkts |
-| `trend_export` | Trendwerte mehrerer Datenpunkte in eine CSV |
-| `trend_diagramm` | Trendverlauf von 1–6 Datenpunkten als PNG |
-| `istwerte_lesen` | aktuelle Werte live aus den Automationsstationen |
-| `inventar_erstellen` | alle Datenpunkte und Trendlogs als CSV |
-| `zeitprogramm_anzeigen` | Wochenplan und Ausnahmen eines Zeitprogramms |
-| `meldungen_lesen` | Alarme und Meldungen der letzten Stunden |
-| `liegenschaften_suchen` | Liegenschaften/Gebäude, auch Gebäude zu einem Datenpunkt |
-| `verbrauch_abfragen` | Energie-/Wasserverbräuche aus dem EMS je Gebäude und Medium |
-| `anlagenbilder_suchen` | Anlagenschaltbilder nach Namen suchen |
-| `anlagenbilder_zu_datenpunkt` | Anlagenbilder finden, die einen Datenpunkt enthalten |
-| `anlagenbild_datenpunkte` | Datenpunkte eines Anlagenbilds auflisten |
-| `anlagenbild_svg` | Anlagenbild als SVG nachzeichnen, Datenpunkt markieren |
+| `test_connection` | Check certificate/fingerprint, login, server version |
+| `search_datapoints` | Find data points by full-text search |
+| `show_datapoint` | Show one data point with trend information |
+| `query_trend` | Period of the trend data + CSV export of one data point |
+| `export_trends` | Trend values of several data points in one CSV |
+| `trend_chart` | Trend chart of 1–6 data points as PNG |
+| `read_live_values` | Current values live from the automation stations |
+| `create_inventory` | All data points and trend logs as CSV |
+| `show_schedule` | Weekly schedule and exceptions of a time programme |
+| `read_messages` | Alarms and messages of the last hours |
+| `search_properties` | Properties/buildings, including the building of a data point |
+| `query_consumption` | Energy/water consumption from the EMS by building and medium |
+| `search_plant_images` | Search plant images (schematics) by name |
+| `find_plant_images_for_datapoint` | Find plant images that contain a data point |
+| `list_plant_image_datapoints` | List the data points of a plant image |
+| `draw_plant_image` | Redraw a plant image as SVG, highlight a data point |
 
-Datenpunkt-IDs beginnen mit **G** (z. B. `G1390`). Ein typischer Ablauf:
-`liegenschaften_suchen` bzw. `datenpunkte_suchen` → `datenpunkt_anzeigen` →
-`trend_diagramm` / `istwerte_lesen`.
+Data point IDs start with **G** (e.g. `G1390`). A typical workflow:
+`search_properties` or `search_datapoints` → `show_datapoint` →
+`trend_chart` / `read_live_values`.
 
 ---
 
-## Werkzeuge im Detail
+## Tools in detail
 
-### `verbindung_testen()`
-Liest das Serverzertifikat, vergleicht den Fingerabdruck mit der INI und meldet sich nur
-bei Übereinstimmung an. Ergebnis: Versionen von GLT, EMS, Datenbank; gespeichert in
+### `test_connection()`
+Reads the server certificate, compares the fingerprint with the INI file and only logs in
+if they match. Result: versions of BMS, EMS and database; stored in
 `ausgabe/serverinfo_<glt>.json`.
 
-### `datenpunkte_suchen(suchbegriff="", limit=100)`
-Durchsucht alle Felder aller Datenpunkte (Groß-/Kleinschreibung egal), z. B. `"68006841"`
-(Gebäudenummer), `"Außentemperatur"`, `"kWh"`. Ohne Suchbegriff: die ersten `limit`.
-Die Suche lädt die gesamte Datenpunktliste seitenweise – bei großen Anlagen einige Sekunden.
+### `search_datapoints(search_term="", limit=100)`
+Searches all fields of all data points (case-insensitive), e.g. `"68006841"`
+(building number), `"Außentemperatur"` (outdoor temperature), `"kWh"`. Without a search term:
+the first `limit` entries. The search loads the entire data point list page by page – this
+takes a few seconds on large installations.
 
-### `datenpunkt_anzeigen(dpid)`
-Alle Eigenschaften eines Datenpunkts inklusive Trendlog-Konfiguration.
+### `show_datapoint(dpid)`
+All properties of a data point including the trend log configuration.
 
-### `trend_abfragen(dpid, von="", bis="jetzt")`
-Ermittelt immer den Zeitraum der vorhandenen Trenddaten; mit `von` zusätzlich CSV-Export
-(`ausgabe/trend_<dpid>.csv`) und Vorschau.
+### `query_trend(dpid, from_time="", to_time="now")`
+Always determines the period of the available trend data; with `from_time` also a CSV export
+(`ausgabe/trend_<dpid>.csv`) and a preview.
 
-### `trend_export(dpids=None, von="-24h", bis="jetzt", liste="", aufloesung="voll")`
-Mehrere Datenpunkte in eine gemeinsame CSV. `liste` = Datei im Projektordner mit einer
-dpid je Zeile oder CSV mit Spalte `dpid` (z. B. ein Inventar).
+### `export_trends(dpids=None, from_time="-24h", to_time="now", source_list="", resolution="full")`
+Several data points in one common CSV. `source_list` = file in the project folder with one
+dpid per line, or a CSV with a `dpid` column (e.g. an inventory).
 
-- `aufloesung="voll"`: jeder gespeicherte Wert.
-- `aufloesung="reduziert"`: Diagramm-Modus der GLT – bei wenigen Werten vollständig, bei
-  dichten Trends ca. 4000 Punkte je Datenpunkt mit erhaltenen Spitzen. **Pflicht für
-  sekündlich aufgezeichnete Werte** (z. B. Server-Auslastung G57041 ff.), sonst werden es
-  Hunderttausende Werte und Hunderte Abfragen. Höchstens 200 Datenpunkte.
+- `resolution="full"`: every stored value.
+- `resolution="reduced"`: chart mode of the BMS – complete if there are few values;
+  for dense trends approx. 4000 points per data point with peaks preserved. **Mandatory for
+  values recorded every second** (e.g. server load G57041 ff.), otherwise there will be
+  hundreds of thousands of values and hundreds of queries. At most 200 data points.
 
-### `trend_diagramm(dpids, von="-24h", bis="jetzt", titel="", aufloesung="auto")`
-PNG (`ausgabe/Trend_<dpids>_<zeit>.png`) plus CSV der dargestellten Werte.
+### `trend_chart(dpids, from_time="-24h", to_time="now", title="", resolution="auto")`
+PNG (`ausgabe/Trend_<dpids>_<time>.png`) plus CSV of the values shown.
 
-- Verschiedene Einheiten → eigene Teildiagramme mit gemeinsamer Zeitachse (keine zweite y-Achse).
-- Seltene Werte (Speicherung bei Änderung) als Treppenkurve; dichte Reihen (> 1500 Punkte)
-  als Band Minimum–Maximum mit Mittelwertlinie.
-- Der zu Beginn des Zeitraums gültige Wert wird ergänzt (bis zu 7 Tage Vorlauf).
-- Ein einzelner Datenpunkt bekommt Min/Max-Markierung und den aktuellen Wert im Titel.
-- `aufloesung="auto"` (Diagramm-Modus, schnell) oder `"voll"`.
+- Different units → separate subplots with a common time axis (no second y-axis).
+- Infrequent values (stored on change) as a step curve; dense series (> 1500 points)
+  as a minimum–maximum band with a mean line.
+- The value valid at the start of the period is added (looking back up to 7 days).
+- A single data point gets min/max markers and the current value in the title.
+- `resolution="auto"` (chart mode, fast) or `"full"`.
 
-### `istwerte_lesen(dpids=None, alle_eigenschaften=False)`
-Live-Werte direkt aus den BACnet-Geräten (max. 200 je Lauf – jeder Wert ist eine Abfrage
-am Gerät). Ohne `dpids` wird `exportliste.csv` bzw. `exportliste.txt` gelesen.
-Datenpunkte des GLT-Servers selbst (G57037 ff.) verweigert die GLT live (HTTP 420) – dafür
-`trend_diagramm` verwenden.
+### `read_live_values(dpids=None, all_properties=False)`
+Live values directly from the BACnet devices (max. 200 per run – every value is a query
+to the device). Without `dpids`, `export_list.csv` or `export_list.txt` is read.
+The BMS refuses live access to the data points of the BMS server itself (G57037 ff., HTTP 420) –
+use `trend_chart` for these.
 
-### `inventar_erstellen()`
-Alle Datenpunkte und Trendlogs als CSV/JSON (`ausgabe/inventar_<glt>_<zeit>_*.csv`).
-Wird von `liegenschaften_suchen` für die Datenpunktzahlen je Gebäude genutzt.
+### `create_inventory()`
+All data points and trend logs as CSV/JSON (`ausgabe/inventar_<glt>_<time>_*.csv`).
+Used by `search_properties` for the number of data points per building.
 
-### `zeitprogramm_anzeigen(dpid)`
-Liest einen BACnet-Schedule: aktueller Wert, Standardwert, Schreibpriorität, Wochenplan
-Mo–So, Ausnahmen (abgelaufene markiert) und Zielobjekte. Rohdaten in
-`ausgabe/zeitprogramm_<dpid>.json`.
+### `show_schedule(dpid)`
+Reads a BACnet schedule: current value, default value, write priority, weekly schedule
+Mon–Sun, exceptions (expired ones are marked) and target objects. Raw data in
+`ausgabe/schedule_<dpid>.json`.
 
-### `meldungen_lesen(stunden=24, nur_alarme=True, nur_offen=False, dpid="", max_eintraege=200)`
-Alarme und Meldungen. `nur_alarme` blendet reine Ein/Aus-Betriebsmeldungen aus.
-Liefert Statistik nach Grund, Beginn/Ende, Wert, Priorität und Quittierung.
-Vollständig in `ausgabe/meldungen_<zeit>.json`.
+### `read_messages(hours=24, alarms_only=True, open_only=False, dpid="", max_entries=200)`
+Alarms and messages. `alarms_only` hides pure on/off operating messages.
+Returns statistics by reason, start/end, value, priority and acknowledgement.
+Complete data in `ausgabe/messages_<time>.json`.
 
-### `liegenschaften_suchen(suchbegriff="", nur_gebaeude=False, mit_datenpunkten=True, neu_laden=False)`
-Durchsucht den Liegenschaftsbaum (Liegenschaft → Gebäude → Gebäudeteil/Raum).
-Suchbegriff: Gebäudenummer, Straße, Name, GUID – oder eine Datenpunkt-ID; dann wird das
-Gebäude über die Nummer am Anfang des Datenpunkt-Klartexts ermittelt.
-Datenpunktzahlen je Gebäude und Anlagenkennung (HZ, LU, EL …) stammen aus dem neuesten Inventar.
+### `search_properties(search_term="", buildings_only=False, with_datapoints=True, reload=False)`
+Searches the property tree (property → building → building part/room).
+Search term: building number, street, name, GUID – or a data point ID; in that case the
+building is determined from the number at the start of the data point's plain text.
+The numbers of data points per building and plant code (HZ heating, LU ventilation,
+EL electrical …) come from the latest inventory.
 
-### `verbrauch_abfragen(objekt, von="-7d", bis="jetzt", intervall="Tag", medium="", mit_kosten=False, neu_laden=False)`
-Verbräuche aus dem Energiemanagement (EMS); die GLT rechnet selbst (Skalierung, Formeln,
-Summen über Gebäude).
+### `query_consumption(target, from_time="-7d", to_time="now", interval="day", medium="", with_costs=False, reload=False)`
+Consumption from the energy management system (EMS); the BMS does the calculations itself
+(scaling, formulas, totals across buildings).
 
-- `objekt`: Gebäudenummer (`54003015`), Name/Straße, GUID, Datenpunkt-ID eines Gebäudes
-  oder EMS-Verbrauchsstelle (`V65`). Mehrdeutige Namen liefern eine Auswahlliste.
-- `intervall`: Viertelstunde, Stunde, Tag, Woche, Monat, Jahr (Beginn wird auf den
-  Intervallanfang gelegt).
-- `medium`: z. B. `Strom` (findet auch „Elektroenergie“), `Fernwärme`, `Wasser`.
-- Warnt, wenn die Erfassung offenbar abgebrochen ist (letzter Verbrauch > 35 Tage alt).
-- Kosten: Die gelieferten Werte wirken um den Faktor 1000 zu hoch – Einheit laut
-  EMS-Preiskonfiguration prüfen.
+- `target`: building number (`54003015`), name/street, GUID, data point ID of a building
+  or EMS consumption point (`V65`). Ambiguous names return a list to choose from.
+- `interval`: `quarter-hour`, `hour`, `day`, `week`, `month`, `year`. The start is moved to
+  the beginning of the interval.
+- `medium`: e.g. `electricity`, `district heating`, `water`, `cooling`, or part of the German
+  name of the medium in the EMS (e.g. `Elektroenergie`).
+- Warns if data collection has apparently stopped (last consumption > 35 days old).
+- Costs: the values returned appear to be too high by a factor of 1000 – check the unit in the
+  EMS price configuration.
 
-### Anlagenbilder
-- `anlagenbilder_suchen(suchbegriff)` – Bezeichnung und GUID.
-- `anlagenbilder_zu_datenpunkt(dpid, suchbegriffe=None, max_bilder=60)` – die API kennt
-  keine Rückwärtssuche; geprüft werden Kandidaten, deren Name einen Suchbegriff enthält
-  (ohne Angabe aus dem Datenpunkt-Klartext abgeleitet, z. B. `LU010`).
-- `anlagenbild_datenpunkte(guid)` – Datenpunkte eines Bildes.
-- `anlagenbild_svg(guid, markiere_dpid="")` – vereinfachte SVG-Nachzeichnung
-  (`ausgabe/Anlagenbild_<name>.svg`); die erste Erstellung fragt je Bauteil ab und kann
-  bei langsamer GLT einige Minuten dauern.
+### Plant images
+- `search_plant_images(search_term)` – name and GUID.
+- `find_plant_images_for_datapoint(dpid, search_terms=None, max_images=60)` – the API has
+  no reverse search; candidates whose name contains a search term are checked
+  (if not specified, derived from the data point's plain text, e.g. `LU010`).
+- `list_plant_image_datapoints(guid)` – data points of an image.
+- `draw_plant_image(guid, highlight_dpid="")` – simplified SVG redrawing
+  (`ausgabe/PlantImage_<name>.svg`); the first creation sends a query for each component and
+  can take several minutes if the BMS is slow.
 
 ---
 
-## Zeitangaben
+## Time specifications
 
-| Form | Bedeutung |
+| Form | Meaning |
 |---|---|
-| `01.11.2026` | Tagesbeginn; bei `bis` der ganze Tag |
-| `01.11.2026 06:00` | Datum mit Uhrzeit |
-| `-7d`, `-12h`, `-30m` | relativ zu jetzt |
-| `2026-11-01 06:00` | ISO-Schreibweise |
-| `jetzt` | aktueller Zeitpunkt |
+| `01.11.2026` | Start of day (DD.MM.YYYY); for `to_time` the whole day |
+| `01.11.2026 06:00` | Date with time |
+| `-7d`, `-12h`, `-30m` | relative to now |
+| `2026-11-01 06:00` | ISO notation |
+| `now` | current time |
 
-Alle Zeiten in Ortszeit des Rechners; die API arbeitet intern mit UTC-Millisekunden.
+All times are in the computer's local time; internally, the API works with UTC milliseconds.
 
 ---
 
-## Ausgabedateien und Zwischenspeicher
+## Output files and cache
 
-Alles landet im Ordner `ausgabe/`:
+Everything is stored in the folder `ausgabe/` (output):
 
-| Datei | Inhalt |
+| File | Contents |
 |---|---|
-| `Trend_*.png`, `Trend_*.csv` | Diagramme und deren Werte |
-| `export_<glt>_<zeit>[_reduziert].csv` | Mehrfach-Exporte |
-| `verbrauch_<objekt>_<zeit>.csv` | EMS-Verbräuche |
-| `meldungen_<zeit>.json`, `zeitprogramm_<dpid>.json` | Rohdaten |
-| `facilities.json` | Liegenschaftsbaum (Cache, `neu_laden=True` aktualisiert) |
-| `plantimages*.json` | Anlagenbilder (Cache) |
-| `ems_verbrauchsstellen.json`, `ems_medien.json` | EMS-Stammdaten (Cache) |
-| `inventar_*` | Inventar |
+| `Trend_*.png`, `Trend_*.csv` | Charts and their values |
+| `export_<glt>_<time>[_reduced].csv` | Exports of several data points |
+| `consumption_<target>_<time>.csv` | EMS consumption |
+| `messages_<time>.json`, `schedule_<dpid>.json` | Raw data |
+| `facilities.json` | Property tree (cache, refreshed with `reload=True`) |
+| `plantimages*.json` | Plant images (cache) |
+| `ems_consumption_points.json`, `ems_media.json` | EMS master data (cache) |
+| `inventar_*` | Inventory |
 
-CSV-Dateien: Semikolon, UTF-8 mit BOM, deutsches Zahlenformat – direkt in Excel öffnen.
-Spalte `c` bei Trendwerten: `N` normal, `E`/`S` Ersatz- bzw. Startwert (in Auswertungen ignoriert).
-
----
-
-## Sicherheit
-
-- **Nur lesend.** Jede Abfrage läuft über die Liste `READ_ONLY_GET` in `qanteon_api.py`;
-  andere Pfade werden abgewiesen. Schreibende Methoden (PUT/POST/DELETE) bietet der
-  Adapter nicht an. Ausnahme nur intern: Anmeldung (POST) und Abmeldung.
-- **Zertifikats-Pinning.** Verbindungen nur, wenn der SHA-256-Fingerabdruck übereinstimmt.
-- **Eine Sitzung.** Der Server meldet sich beim Start einmal an, meldet sich bei HTTP 401
-  automatisch neu an und beim Beenden ab. Wird der Prozess hart beendet (z. B. beim
-  Reconnect), bleibt die Sitzung bis zum Ablauf auf der GLT bestehen.
-- **Schonend.** Seitenweise Abfragen mit Pausen; Live-Istwerte auf 200 je Lauf begrenzt.
-- **Passwort** nie in Ausgaben; die INI gehört nicht in Versionsverwaltung oder Chats.
+CSV files: semicolon, UTF-8 with BOM, German number format – open directly in Excel
+(with German regional settings).
+Column `c` for trend values: `N` normal, `E`/`S` substitute or start value (ignored in evaluations).
 
 ---
 
-## Besonderheiten der GLT
+## Security
 
-Beobachtet an Qanteon 1.14 und hier berücksichtigt:
-
-- Trendlogs speichern meist **bei Änderung** – ein seltener Wert gilt bis zum nächsten.
-- Der Export liefert am Ende des Zeitraums zusätzlich den **aktuellen Wert**.
-- `GET /api/trendvalues/<dpid>?mode=chart&res=N` liefert bei wenigen Werten alle, bei
-  dichten Trends ca. 4·N Punkte (Min/Max erhalten) und teils den letzten Wert **vor** `from`.
-- `GET /api/issues` (Meldungen) **ignoriert `offset`** – es gibt immer die neuesten; der
-  Adapter vergrößert stattdessen `limit` stufenweise (bis 20 000 ≈ 5 Tage).
-- Datenpunkte lassen sich **nicht nach Liegenschaft filtern**; die Zuordnung erfolgt über die
-  8-stellige Gebäudenummer am Anfang des Klartexts (`bms_text`).
-- EMS-Verbräuche (`/api/consumptions`, `/api/costs`) erwarten die Parameter als JSON im
-  HTTP-Header **`x-kup-param`**: `{from, to, utility_id, interval, climate_corrected,
-  items:[V-ID oder Liegenschafts-GUID], include_costs}`. Rechenwerte (B…) und Zähler (D…)
-  werden dort abgelehnt.
-- Lizenzauslastung: `GET /api/licensing/info`; Serverlast: `GET /api/sysmonitor` liefert
-  die Datenpunkt-IDs der Server-Messwerte (CPU, RAM, Platte, Netz), deren Werte als Trend.
+- **Read-only.** Every query goes through the list `READ_ONLY_GET` in `qanteon_api.py`;
+  other paths are rejected. The adapter does not offer writing methods (PUT/POST/DELETE).
+  The only exceptions are internal: login (POST) and logout.
+- **Certificate pinning.** Connections are only made if the SHA-256 fingerprint matches.
+- **One session.** The server logs in once at startup, logs in again automatically on
+  HTTP 401 and logs out when it exits. If the process is killed (e.g. on reconnect), the
+  session remains on the BMS until it expires.
+- **Gentle.** Queries page by page with pauses; live values limited to 200 per run.
+- **Password** never in any output; the INI file does not belong in version control or chats.
 
 ---
 
-## Fehlersuche
+## BMS peculiarities
 
-| Meldung | Ursache / Abhilfe |
+Observed on Qanteon 1.14 and taken into account here:
+
+- Trend logs usually store **on change** – an infrequent value is valid until the next one.
+- At the end of the period, the export additionally returns the **current value**.
+- `GET /api/trendvalues/<dpid>?mode=chart&res=N` returns all values if there are few; for
+  dense trends approx. 4·N points (min/max preserved) and sometimes the last value **before** `from`.
+- `GET /api/issues` (messages) **ignores `offset`** – it always returns the latest ones; the
+  adapter increases `limit` step by step instead (up to 20,000 ≈ 5 days).
+- Data points **cannot be filtered by property**; the assignment is made via the
+  8-digit building number at the start of the plain text (`bms_text`).
+- EMS consumption (`/api/consumptions`, `/api/costs`) expects the parameters as JSON in the
+  HTTP header **`x-kup-param`**: `{from, to, utility_id, interval, climate_corrected,
+  items:[V-ID or property GUID], include_costs}`. Calculated values (B…) and meters (D…)
+  are rejected there.
+- Licence usage: `GET /api/licensing/info`; server load: `GET /api/sysmonitor` returns
+  the data point IDs of the server metrics (CPU, RAM, disk, network), whose values are
+  available as trends.
+
+---
+
+## Troubleshooting
+
+| Message | Cause / remedy |
 |---|---|
-| `Noch kein Zertifikat hinterlegt` | `./1_Verbindung_testen.sh` ausführen |
-| `Fingerabdruck STIMMT NICHT` | Zertifikat erneuert – oder falscher Server. Prüfen, dann neu übernehmen |
-| `Kein Passwort` | `passwort` in der INI oder `QANTEON_PASSWORD` setzen |
-| `HTTP 420` | Sicherheitsrichtlinie (Passwort abgelaufen) – oder Live-Lesen nicht erlaubt (Server-Datenpunkte) |
-| `HTTP 421` | Zu viele Sitzungen – alte MCP-Instanzen beenden, Ablauf abwarten |
-| `HTTP 400` bei Zeitprogramm | Datenpunkt ist kein Zeitprogramm |
-| `Pfad nicht freigegeben` | Pfad steht nicht in `READ_ONLY_GET` (bewusst) |
-| Werkzeug fehlt nach Änderung | MCP-Server neu verbinden (`/mcp` → Reconnect) |
-| Sehr langsamer Export | sekündliche Trends → `aufloesung="reduziert"` bzw. `trend_diagramm` |
+| `No certificate stored yet` | Run `./1_test_connection.sh` |
+| `Fingerabdruck STIMMT NICHT` (fingerprint mismatch) | Certificate renewed – or wrong server. Check, then accept again |
+| `No password` | Set `passwort` in the INI file or `QANTEON_PASSWORD` |
+| `HTTP 420` | Security policy (password expired) – or live reading not permitted (server data points) |
+| `HTTP 421` | Too many sessions – stop old MCP instances, wait for expiry |
+| `HTTP 400` for a time programme | The data point is not a time programme |
+| `Path not permitted` | Path is not in `READ_ONLY_GET` (intentional) |
+| Tool missing after a change | Reconnect the MCP server (`/mcp` → Reconnect) |
+| Very slow export | Trends recorded every second → `resolution="reduced"` or `trend_chart` |
 
-Protokollzeilen (`# …`) gehen auf stderr und erscheinen in den Logs des KI-Clients.
+Log lines (`# …`) go to stderr and appear in the logs of the AI client.
 
 ---
 
-## Erweitern
+## Extending
 
-Neue Werkzeuge als `async`-Funktion mit `@mcp.tool()` in `qanteon_mcp.py` anlegen. Die
-Docstring-Beschreibung sieht der KI-Assistent – sie sollte Zweck, Parameter und
-Einschränkungen nennen. Bausteine:
+Create new tools as `async` functions with `@mcp.tool()` in `qanteon_mcp.py`. The AI
+assistant sees the docstring – it should state the purpose, parameters and limitations.
+Building blocks:
 
-- `_get(path, params=None, headers=None)` – lesende Abfrage über die dauerhafte Sitzung
-  (nur Pfade aus `READ_ONLY_GET`, Neuanmeldung bei 401).
-- `_cli(*args)` / `_run(*args)` – Befehle von `qanteon_api.py` im Prozess ausführen.
-- `_fehlertext(fn)` – führt `fn` im Thread aus und gibt `RuntimeError` als Text zurück.
-- `_zeitraum(von, bis)`, `_dp_info(dpid)`, `_trend_reduziert(...)`, `_liegenschaften()`.
+- `_get(path, params=None, headers=None)` – read query via the persistent session
+  (only paths from `READ_ONLY_GET`, new login on 401).
+- `_cli(*args)` / `_run(*args)` – run commands of `qanteon_api.py` in-process.
+- `_error_text(fn)` – runs `fn` in a thread and returns a `RuntimeError` as text.
+- `_period(from_time, to_time)`, `_dp_info(dpid)`, `_trend_reduced(...)`, `_properties()`.
 
-Neue API-Pfade nur nach Prüfung in `API-Dokumentation.html` in `READ_ONLY_GET`
-aufnehmen – Vorsicht: Bei Qanteon können auch manche GET-Aufrufe Aktionen auslösen
-(z. B. `/api/reinitdev`, Netzwerk-Scans).
+Only add new API paths to `READ_ONLY_GET` after checking them in `API-Documentation.md`.
+Caution: in Qanteon, some GET calls can also trigger actions
+(e.g. `/api/reinitdev`, network scans).

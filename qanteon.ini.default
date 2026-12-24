@@ -1,41 +1,42 @@
 ; ==========================================================================
-;  Qanteon-API-Client - Einstellungen (Vorlage ohne Passwort)
-;  Kopieren nach qanteon.ini und anpassen.
-;  Diese Datei mit einem Texteditor bearbeiten und speichern.
-;  Zeilen, die mit ; beginnen, sind Kommentare.
-;  Je GLT ein Abschnitt in eckigen Klammern. Standard ist [glt].
+;  Qanteon API Client - settings (template without a password)
+;  Copy to qanteon.ini and adapt.
+;  Edit this file with a text editor and save it.
+;  Lines starting with ; are comments.
+;  One section in square brackets per BMS. The default is [glt].
+;  The key names are German and must not be changed.
 ; ==========================================================================
 
 [glt]
 
-; ---> ADRESSE DER GLT eintragen (IP oder Name, ohne https://), z. B. 10.1.2.3
+; ---> Enter the ADDRESS OF THE BMS (IP or name, without https://), e.g. 10.1.2.3
 host =
 
-; ---> BENUTZERNAME eintragen (derselbe wie an der Qanteon-Oberflaeche)
+; ---> Enter the USER NAME (the same one as for the Qanteon web interface)
 benutzer =
 
-; ---> PASSWORT: am besten LEER lassen. Dann fragt das Programm bei jedem Start
-;      danach (die Eingabe ist unsichtbar, einfach tippen und Enter druecken).
-;      Nur fuer automatische Abrufe (z. B. Aufgabenplanung) hier eintragen -
-;      dann steht es im Klartext in dieser Datei! Datei entsprechend schuetzen.
-;      MCP-Server (qanteon_mcp.py): kann nicht nachfragen - Passwort ueber die
-;      Umgebungsvariable QANTEON_PASSWORD uebergeben oder hier eintragen.
+; ---> PASSWORD: best left EMPTY. The program then asks for it at every start
+;      (the input is invisible, just type and press Enter).
+;      Only enter it here for automatic queries (e.g. scheduled jobs) -
+;      it is then stored in this file as plain text! Protect the file accordingly.
+;      MCP server (qanteon_mcp.py): cannot ask - pass the password via the
+;      environment variable QANTEON_PASSWORD or enter it here.
 passwort =
 
-; Fingerabdruck des GLT-Zertifikats. NICHT von Hand ausfuellen -
-; wird von 1_Verbindung_testen.sh nach Rueckfrage eingetragen.
+; Fingerprint of the BMS certificate. Do NOT fill in by hand -
+; it is entered by 1_test_connection.sh after confirmation.
 fingerabdruck =
 
-; Wartezeit pro Anfrage in Sekunden
+; Timeout per request in seconds
 timeout = 60
 
 
 ; --------------------------------------------------------------------------
-; Weitere GLTs: Abschnitt kopieren, Namen aendern und mit --glt NAME aufrufen,
-; z. B.  ./qanteon.sh --glt testanlage info
-; Das Semikolon am Zeilenanfang entfernen, damit der Abschnitt gilt.
+; Additional BMSs: copy the section, change the name and call with --glt NAME,
+; e.g.  ./qanteon.sh --glt testplant info
+; Remove the semicolon at the start of the lines to activate the section.
 ; --------------------------------------------------------------------------
-;[testanlage]
+;[testplant]
 ;host =
 ;benutzer =
 ;passwort =

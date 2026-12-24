@@ -17,7 +17,7 @@ TLS-Pruefung (eine der beiden Varianten):
   zertifikat    = Datei mit vertrauenswuerdigen CA-Zertifikaten
 
 Passwort-Reihenfolge: INI "passwort" -> Umgebungsvariable QANTEON_PASSWORD -> Abfrage.
-Siehe LIESMICH.txt und API-Dokumentation.html.
+Siehe README.txt und API-Documentation.md.
 """
 import argparse
 import base64
@@ -266,10 +266,10 @@ class Qanteon:
             reason = e.reason
             if isinstance(reason, FingerprintMismatch):
                 sys.exit(f"ABBRUCH - {reason.args[0] if reason.args else reason}\n"
-                         "-> Falsche GLT, neues Zertifikat oder Angriff. Mit  qanteon.cmd zertifikat  pruefen.")
+                         "-> Falsche GLT, neues Zertifikat oder Angriff. Mit  ./qanteon.sh zertifikat  pruefen.")
             if isinstance(reason, ssl.SSLCertVerificationError):
                 sys.exit(f"TLS-Zertifikat der GLT wird nicht akzeptiert: {reason.verify_message}\n"
-                         "-> Mit  qanteon.cmd zertifikat  den Fingerabdruck ermitteln und uebernehmen.")
+                         "-> Mit  ./qanteon.sh zertifikat  den Fingerabdruck ermitteln und uebernehmen.")
             sys.exit(f"Keine Verbindung zu {self.base}: {reason}")
         except (socket.timeout, TimeoutError):
             sys.exit(f"Zeitueberschreitung bei {self.base}")
@@ -676,7 +676,7 @@ def cmd_zertifikat(a, section, configured_fp, cafile):
         print(f"    eingetragen: {pretty_fp(configured_fp)}")
         print("    Moegliche Gruende: andere GLT unter dieser Adresse, Zertifikat erneuert - oder ein Angriff.")
         if not a.uebernehmen:
-            print("    Nur wenn sicher ist, dass das neue Zertifikat korrekt ist:  qanteon.cmd zertifikat --uebernehmen")
+            print("    Nur wenn sicher ist, dass das neue Zertifikat korrekt ist:  ./qanteon.sh zertifikat --uebernehmen")
             sys.exit(2)
     elif cafile and not a.uebernehmen:
         name, port = split_host(a.host)
@@ -821,8 +821,8 @@ def main():
     if not verify:
         log("# WARNUNG: TLS-Pruefung ist abgeschaltet")
     elif not a.fingerprint and not cafile:
-        sys.exit("Noch kein Zertifikat hinterlegt. Bitte zuerst  1_Verbindung_testen.cmd  ausfuehren\n"
-                 "(oder  qanteon.cmd zertifikat ) und den Fingerabdruck uebernehmen.")
+        sys.exit("Noch kein Zertifikat hinterlegt. Bitte zuerst  1_test_connection.sh  ausfuehren\n"
+                 "(oder  ./qanteon.sh zertifikat ) und den Fingerabdruck uebernehmen.")
 
     opener = build_opener(fingerprint=a.fingerprint, cafile=cafile, verify=verify)
     q = Qanteon(a.host, opener, timeout=a.timeout)
@@ -837,7 +837,7 @@ def main():
                 not any(r.fullmatch(get_path) for r in READ_ONLY_GET):
             sys.exit(f"Abgelehnt: {get_path} steht nicht auf der Liste der reinen Lesefunktionen.\n"
                      "In dieser API loesen auch GET-Aufrufe Aktionen aus (z. B. Geraeteneustart).\n"
-                     "Erlaubte Pfade: siehe READ_ONLY_GET in qanteon_api.py und API-Dokumentation.html.")
+                     "Erlaubte Pfade: siehe READ_ONLY_GET in qanteon_api.py und API-Documentation.md.")
         if any("=" not in kv for kv in a.param):
             sys.exit("--param bitte als key=value angeben")
     spec_body = None

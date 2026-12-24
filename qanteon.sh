@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Direktaufruf mit eigenen Parametern, z. B.:
+# Direct call with your own parameters, e.g.:
 #   ./qanteon.sh datapoints --limit 20
 #   ./qanteon.sh --out ausgabe/x.json trend G0000123 --mode bounds
 #   ./qanteon.sh --help
@@ -10,7 +10,7 @@ if [ -x "$HERE/venv/bin/python3" ]; then
 elif command -v python3 >/dev/null 2>&1; then
   PYTHON="python3"
 else
-  echo "Python fehlt - bitte zuerst ./0_Python_einrichten.sh ausfuehren." >&2
+  echo "Python 3.8 or newer is missing. See README.txt, step 1." >&2
   exit 1
 fi
 exec "$PYTHON" -I "$HERE/qanteon_api.py" "$@"

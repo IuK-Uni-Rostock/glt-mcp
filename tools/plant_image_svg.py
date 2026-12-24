@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-anlagenbild_svg.py - zeichnet ein Qanteon-Anlagenbild (JSON von GET /api/plantimages/{guid}) als SVG nach.
+plant_image_svg.py - zeichnet ein Qanteon-Anlagenbild (JSON von GET /api/plantimages/{guid}) als SVG nach.
 
 Aufruf:
-  python3 tools/anlagenbild_svg.py BILD.json [--komponenten KOMP.json] [--datenpunkte DPS.json]
+  python3 tools/plant_image_svg.py BILD.json [--komponenten KOMP.json] [--datenpunkte DPS.json]
                                    [--markiere G1769] [--titel TEXT] [--out BILD.svg]
 
   BILD.json         Ergebnis von  qanteon.sh --out ... get /api/plantimages/<guid>
