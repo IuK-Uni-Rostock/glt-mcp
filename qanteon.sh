@@ -10,7 +10,7 @@ if [ -x "$HERE/venv/bin/python3" ]; then
 elif command -v python3 >/dev/null 2>&1; then
   PYTHON="python3"
 else
-  echo "Python 3.8 or newer is missing. See README.txt, step 1." >&2
+  echo "Python 3.8 or newer is missing. See README.md, step 1." >&2
   exit 1
 fi
 exec "$PYTHON" -I "$HERE/qanteon_api.py" "$@"

@@ -17,7 +17,7 @@ TLS verification (one of the two):
   zertifikat    = file with trusted CA certificates
 
 Password order: INI "passwort" -> environment variable QANTEON_PASSWORD -> prompt.
-See README.txt and API-Documentation.md (the latter is not part of the public repository).
+See README.md and API-Documentation.md (the latter is not part of the public repository).
 
 German on purpose, because existing settings, exports and evaluations depend on it: the INI
 keys and the column names, fixed values and file names of the CSV files. The former German

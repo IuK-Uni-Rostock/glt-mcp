@@ -54,14 +54,14 @@ prepare_client() {
       return
     fi
   done
-  fail "Python 3.8 or newer is missing. See README.txt, step 1."
+  fail "Python 3.8 or newer is missing. See README.md, step 1."
 }
 
 # ---------------------------------------------------------------- Scripts 8_ to 16_: qanteon_mcp.py
 
 # prepare_tool [section]: checks for uv, which installs the required packages on first use.
 prepare_tool() {
-  command -v uv >/dev/null 2>&1 || fail "uv is missing. See README.txt, step 1."
+  command -v uv >/dev/null 2>&1 || fail "uv is missing. See README.md, step 1."
   GLT="${1:-glt}"
 }
 

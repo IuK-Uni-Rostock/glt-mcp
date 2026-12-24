@@ -18,14 +18,15 @@ It builds on the command-line client `qanteon_api.py` and uses the same configur
 
 1. [Requirements](#requirements)
 2. [Setup](#setup)
-3. [Tools at a glance](#tools-at-a-glance)
-4. [Tools in detail](#tools-in-detail)
-5. [Time specifications](#time-specifications)
-6. [Output files and cache](#output-files-and-cache)
-7. [Security](#security)
-8. [BMS peculiarities](#bms-peculiarities)
-9. [Troubleshooting](#troubleshooting)
-10. [Extending](#extending)
+3. [Example chat](#example-chat)
+4. [Tools at a glance](#tools-at-a-glance)
+5. [Tools in detail](#tools-in-detail)
+6. [Time specifications](#time-specifications)
+7. [Output files and cache](#output-files-and-cache)
+8. [Security](#security)
+9. [BMS peculiarities](#bms-peculiarities)
+10. [Troubleshooting](#troubleshooting)
+11. [Extending](#extending)
 
 ---
 
@@ -112,6 +113,61 @@ uv run --script qanteon_mcp.py call trend_chart dpids=G1390,G650 from_time=-24h
 Parameters are given as `name=value`, lists separated by commas or spaces, yes/no values as
 `yes`/`no`. The start scripts `8_create_chart.sh` to `16_draw_plant_image.sh` use this and ask
 for the input interactively. In this mode, a missing password is asked for in the terminal.
+
+---
+
+## Example chat
+
+Ask questions in your own words, in any language the assistant understands. It chooses the
+matching tools itself; you do not need to know any data point IDs.
+
+> [!NOTE]
+> Building, data points and values in this example are fictitious. The lines marked with 🔧 show
+> which tools the assistant calls in the background.
+
+> **👤 You:** The lecture hall in building 12345678 was too cold this morning. What happened?
+>
+> 🔧 `search_datapoints(search_term="Hörsaal")`<br>
+> 🔧 `trend_chart(dpids=["G900001", "G900002"], from_time="-24h")`<br>
+> 🔧 `show_schedule(dpid="G900003")`
+>
+> **🤖 Assistant:** The ventilation started too late for the first lecture:
+>
+> | Time | Room temperature (G900001) | Supply air (G900002) |
+> |---|---|---|
+> | 06:00 | 16.8 °C | 17.1 °C |
+> | 08:00 | 16.9 °C | 24.5 °C |
+> | 10:00 | 20.7 °C | 23.0 °C |
+>
+> According to the time programme G900003, the system only switches on at **07:45** from Monday to
+> Friday. The room therefore took until about 10:00 to warm up. The chart is stored in the
+> folder `ausgabe`.
+
+> **👤 You:** Is it warm enough now?
+>
+> 🔧 `read_live_values(dpids=["G900001"])`
+>
+> **🤖 Assistant:** Yes, the room is currently at **21.2 °C** (read live, no fault reported).
+
+> **👤 You:** Then switch the system on at 6 a.m. from tomorrow.
+>
+> **🤖 Assistant:** I cannot do that, because I only have read access to the BMS. Someone with
+> write permission can change it in the Qanteon web interface: time programme **G900003**, first
+> switching time Monday to Friday from 07:45 to 06:00.
+
+> **👤 You:** How much heat did the building use last week, day by day?
+>
+> 🔧 `query_consumption(target="12345678", from_time="14.12.2026", to_time="20.12.2026", interval="day", medium="Fernwärme")`
+>
+> **🤖 Assistant:** **2,450 kWh** of district heating in total. Monday was highest with 450 kWh,
+> Sunday lowest with 230 kWh. The other days were between 310 and 390 kWh.
+
+**More questions to try**
+
+- “Which alarms are still open?”
+- “Which building does G900001 belong to?”
+- “Show me the schematic of the ventilation system and highlight G900002.”
+- “Export the outdoor temperature for November as CSV.”
 
 ---
 
