@@ -41,7 +41,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-VERSION = "1.5.0"
+VERSION = "1.6.0"
 BASE_DIR = Path(__file__).resolve().parent
 INI_FILE = BASE_DIR / "qanteon.ini"
 DEFAULT_SECTION = "glt"
@@ -656,7 +656,28 @@ def contains(obj, needle):
         return any(contains(v, needle) for v in obj.values())
     if isinstance(obj, list):
         return any(contains(v, needle) for v in obj)
-    return needle in str(obj).lower()
+    return needle in fold(str(obj))
+
+
+def fold(text):
+    """Lower case, umlauts written out: 'Zähler' and 'Zaehler' are the same for the search."""
+    return (str(text).lower().replace("ä", "ae").replace("ö", "oe").replace("ü", "ue").replace("ß", "ss"))
+
+
+def search_words(text):
+    """Search text -> words that must all occur (in any order); "text in quotation marks" stays together."""
+    return [fold(phrase or word) for phrase, word in re.findall(r'"([^"]+)"|([^\s"]+)', text or "")]
+
+
+def search_datapoints(entries, search="", unit="", building=""):
+    """Filters a data point list: all search words, unit (exact, without regard to case) and
+    building number (start of the plain text bms_text)."""
+    words = search_words(search)
+    unit, building = fold(unit or "").strip(), (building or "").strip()
+    return [e for e in entries
+            if all(contains(e, w) for w in words)
+            and (not unit or fold(e.get("unit") or "").strip() == unit)
+            and (not building or str(e.get("bms_text") or "").strip().startswith(building))]
 
 
 def output(payload, out=None):
@@ -787,9 +808,12 @@ def main():
     p.add_argument("--offset", type=int, default=0)
     p.add_argument("--with-trend", action="store_true")
     p.add_argument("--all", action="store_true", help="retrieve all pages")
-    p.add_argument("--search", help="search text (case-insensitive, all fields); uses the stored data point list, "
+    p.add_argument("--search", help="search words, all must occur (any order, all fields, case-insensitive; "
+                                    '"in quotation marks" = exact phrase); uses the stored data point list, '
                                     f"which is fetched again after {CACHE_MAX_AGE_D} days")
     p.add_argument("--reload", action="store_true", help="with --search: fetch the data point list again")
+    p.add_argument("--unit", help="only data points with this unit, e.g. kWh or °C")
+    p.add_argument("--building", help="only data points of this building number (start of the plain text)")
     p.add_argument("--filter", help='server-side filter of the BMS, e.g. plantimage::<guid> or component::<id>')
 
     p = sub.add_parser("inventory", aliases=["inventar"],
@@ -949,20 +973,20 @@ def main():
                 params["with_trend"] = "true"
             if a.filter:
                 params["filter"] = '"' + a.filter.strip('"') + '"'
-            if not a.all and not a.search:
+            searching = a.search or a.unit or a.building
+            if not a.all and not searching:
                 show(*q.request("GET", "/api/datapoints", params), a.out)
             else:
                 base = {k: v for k, v in params.items() if k not in ("limit", "offset")}
                 size = a.limit or LIST_PAGE_SIZE
-                if a.search and not base and not a.offset:
+                if searching and not base and not a.offset:
                     collected, status, payload = datapoint_list(q, section, size, a.reload)
                 else:
                     collected, status, payload = paginate(q, "/api/datapoints", base, size, a.offset)
                 if status != 200:
                     show(status, payload)
-                if a.search:
-                    needle = a.search.lower()
-                    collected = [e for e in collected if contains(e, needle)]
+                if searching:
+                    collected = search_datapoints(collected, a.search, a.unit, a.building)
                 log(f"# {len(collected)} entries found")
                 output(collected, a.out)
 

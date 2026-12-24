@@ -95,6 +95,7 @@ After changes to `qanteon_mcp.py`: `/mcp` → `qanteon` → *Reconnect*.
 |---|---|
 | `QANTEON_GLT` | INI section of the BMS to be used (default `glt`) |
 | `QANTEON_PASSWORD` | Password, if not in the INI file |
+| `QANTEON_IDLE_MINUTES` | Log out after this many minutes without a query (default `15`, `0` = stay logged in) |
 
 ### Manual test
 
@@ -111,7 +112,7 @@ uv run --script qanteon_mcp.py call trend_chart dpids=G1390,G650 from_time=-24h
 ```
 
 Parameters are given as `name=value`, lists separated by commas or spaces, yes/no values as
-`yes`/`no`. The start scripts `8_create_chart.sh` to `16_draw_plant_image.sh` use this and ask
+`yes`/`no`. The start scripts `8_create_chart.sh` to `18_compare_consumption.sh` use this and ask
 for the input interactively. In this mode, a missing password is asked for in the terminal.
 
 ---
@@ -174,7 +175,8 @@ matching tools itself; you do not need to know any data point IDs.
 
 **More questions to try**
 
-- “Which alarms are still open?”
+- “What is broken at the moment, and since when?”
+- “Did the building use less electricity this week than last week?”
 - “Which building does G900001 belong to?”
 - “Show me the schematic of the ventilation system and highlight G900002.”
 - “Export the outdoor temperature for November as CSV.”
@@ -186,7 +188,7 @@ matching tools itself; you do not need to know any data point IDs.
 | Tool | Purpose |
 |---|---|
 | `test_connection` | Check certificate/fingerprint, login, server version |
-| `search_datapoints` | Find data points by full-text search |
+| `search_datapoints` | Find data points by words, building number and unit |
 | `show_datapoint` | Show one data point with trend information |
 | `query_trend` | Period of the trend data + CSV export of one data point |
 | `export_trends` | Trend values of several data points in one CSV |
@@ -201,6 +203,8 @@ matching tools itself; you do not need to know any data point IDs.
 | `find_plant_images_for_datapoint` | Find plant images that contain a data point |
 | `list_plant_image_datapoints` | List the data points of a plant image |
 | `draw_plant_image` | Redraw a plant image as SVG, highlight a data point |
+| `fault_overview` | Open and flapping faults, grouped by building |
+| `compare_consumption` | Consumption of a period compared with an earlier one |
 
 Data point IDs start with **G** (e.g. `G1390`). A typical workflow:
 `search_properties` or `search_datapoints` → `show_datapoint` →
@@ -215,10 +219,13 @@ Reads the server certificate, compares the fingerprint with the INI file and onl
 if they match. Result: versions of BMS, EMS and database; stored in
 `ausgabe/serverinfo_<glt>.json`.
 
-### `search_datapoints(search_term="", limit=100, reload=False)`
-Searches all fields of all data points (case-insensitive), e.g. `"68006841"`
-(building number), `"Außentemperatur"` (outdoor temperature), `"kWh"`. Without a search term:
-the first `limit` entries. The search uses the stored data point list
+### `search_datapoints(search_term="", limit=100, reload=False, unit="", building="")`
+Searches all fields of all data points. **All words must occur, in any order**, e.g.
+`"Atrium Zulufttemp"` or `"68006841 Außentemperatur"`. Upper/lower case does not matter, and `ä`
+matches `ae`. Text in quotation marks is searched as an exact phrase. `unit` (e.g. `kWh`, `°C`) and
+`building` (building number) narrow down the result and also work without a search term. At most
+`limit` entries are shown; the complete result is in `ausgabe/search.json`. Without a search term and
+filters: the first `limit` data points. The search uses the stored data point list
 (`ausgabe/datapoints_cache_<glt>.json`). It is fetched from the BMS if it is missing or older than
 7 days, or with `reload=True`; on large installations this takes several minutes.
 
@@ -269,6 +276,20 @@ Alarms and messages. `alarms_only` hides pure on/off operating messages.
 Returns statistics by reason, start/end, value, priority and acknowledgement.
 Complete data in `ausgabe/messages_<time>.json`.
 
+At most the latest 10,000 messages can be read (about 5 days, depending on the BMS).
+
+### `fault_overview(hours=120, building="", max_entries=40)`
+Condensed answer to “What is broken?” instead of a long list of messages:
+
+- **Open faults** by building, the longest first, with start, duration, number and acknowledgement.
+- **Flapping data points:** at least 5 faults within 24 hours, as one line with their number and total
+  duration.
+- **Buildings with the most faults** and **leakage warnings** of the EMS. Leakage checks that were not
+  possible for lack of measuring points are only counted.
+
+Faults that started before the readable period (about 5 days) and are still open do not appear. All
+faulty data points as CSV: `ausgabe/faults_<time>.csv`.
+
 ### `search_properties(search_term="", buildings_only=False, with_datapoints=True, reload=False)`
 Searches the property tree (property → building → building part/room).
 Search term: building number, street, name, GUID – or a data point ID; in that case the
@@ -289,6 +310,22 @@ Consumption from the energy management system (EMS); the BMS does the calculatio
 - Warns if data collection has apparently stopped (last consumption > 35 days old).
 - Costs: the values returned appear to be too high by a factor of 1000 – check the unit in the
   EMS price configuration.
+
+### `compare_consumption(target, from_time="-7d", to_time="now", compare_with="previous", medium="", reload=False)`
+Compares the consumption of a period with an earlier one of the same length, separately for each medium:
+totals, difference, percentage and a daily table. `target` and `medium` as for `query_consumption`.
+
+| `compare_with` | Comparison period |
+|---|---|
+| `previous` | The same weekdays before, shifted by whole weeks – e.g. this week against last week |
+| `last year` | 52 weeks earlier, therefore also the same weekdays |
+| `01.12.2025` | Any start date |
+
+- Up to 31 days, hourly values are compared, beyond that daily values. EMS meter values often arrive with
+  a delay of several hours, so **only hours or days with values in both periods** are compared; the result
+  states how many.
+- The values are **not corrected for weather or public holidays**. Keep this in mind for heat consumption.
+- Result as CSV: `ausgabe/comparison_<target>_<time>.csv`.
 
 ### Plant images
 - `search_plant_images(search_term)` – name and GUID.
@@ -325,6 +362,8 @@ Everything is stored in the folder `ausgabe/` (output):
 | `Trend_*.png`, `Trend_*.csv` | Charts and their values |
 | `export_<glt>_<time>[_reduced].csv` | Exports of several data points |
 | `consumption_<target>_<time>.csv` | EMS consumption |
+| `comparison_<target>_<time>.csv` | Comparison of two periods, by day |
+| `faults_<time>.csv` | Faulty data points of the fault overview |
 | `messages_<time>.json`, `schedule_<dpid>.json` | Raw data |
 | `datapoints_cache_<glt>.json` | Data point list for the search (cache, 7 days) |
 | `facilities.json` | Property tree (cache, refreshed with `reload=True`) |
@@ -345,7 +384,8 @@ Column `c` for trend values: `N` normal, `E`/`S` substitute or start value (igno
   The only exceptions are internal: login (POST) and logout.
 - **Certificate pinning.** Connections are only made if the SHA-256 fingerprint matches.
 - **One session.** The server logs in once at startup, logs in again automatically on
-  HTTP 401 and logs out when it exits. If the process is killed (e.g. on reconnect), the
+  HTTP 401 and logs out when it exits. After 15 minutes without a query, it logs out and logs in again
+  on the next query (`QANTEON_IDLE_MINUTES`), because the BMS only allows a limited number of sessions. If the process is killed (e.g. on reconnect), the
   session remains on the BMS until it expires.
 - **Gentle.** Queries page by page with pauses; live values limited to 200 per run.
 - **Password** never in any output; the INI file does not belong in version control or chats.
@@ -361,7 +401,7 @@ Observed on Qanteon 1.14 and taken into account here:
 - `GET /api/trendvalues/<dpid>?mode=chart&res=N` returns all values if there are few; for
   dense trends approx. 4·N points (min/max preserved) and sometimes the last value **before** `from`.
 - `GET /api/issues` (messages) **ignores `offset`** – it always returns the latest ones; the
-  adapter increases `limit` step by step instead (up to 20,000 ≈ 5 days).
+  adapter increases `limit` step by step instead (up to 10,000 ≈ 5 days; the BMS rejects larger queries with HTTP 420).
 - Data points **cannot be filtered by property**; the assignment is made via the
   8-digit building number at the start of the plain text (`bms_text`).
 - EMS consumption (`/api/consumptions`, `/api/costs`) expects the parameters as JSON in the
@@ -403,6 +443,18 @@ Building blocks:
 - `_cli(*args)` / `_run(*args)` – run commands of `qanteon_api.py` in-process.
 - `_error_text(fn)` – runs `fn` in a thread and returns a `RuntimeError` as text.
 - `_period(from_time, to_time)`, `_dp_info(dpid)`, `_trend_reduced(...)`, `_properties()`.
+
+- `_fetch_messages(cutoff, dpid="")`, `_consumption_target(...)`, `_consumption_values(...)` – messages and
+  EMS consumption for your own evaluations.
+
+Each tool has a number and a start script `<number>_….sh`; add it to the header of `qanteon_mcp.py`, the table
+above and `README.md`. The tests check that these match.
+
+**Tests** use fictitious data and need neither a BMS nor `qanteon.ini`. Run them before every commit:
+
+```bash
+uv run --no-project --python 3.12 --with 'mcp<2' --with matplotlib python -m unittest discover -s tests
+```
 
 Only add new API paths to `READ_ONLY_GET` after checking them in `API-Documentation.md`
 (not part of the public repository because it is derived from the vendor's source code).

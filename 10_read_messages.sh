@@ -5,7 +5,7 @@ prepare_tool "$1"
 
 echo
 echo " === Alarms and messages ==="
-echo " The BMS returns at most the latest 20000 messages (about 5 days)."
+echo " The BMS returns at most the latest 10000 messages (about 5 days)."
 echo
 ask HOURS "Last how many hours (empty = 24): " "24"
 ask ALARMS "Alarms only, without on/off messages? [Y/n]: " "y"

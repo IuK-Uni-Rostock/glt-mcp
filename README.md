@@ -2,7 +2,7 @@
 
 **Read-only access to the REST API of Qanteon building management systems (Kieback&Peter)**
 
-Version 1.5.0 · 24 December 2026 · [GPL-3.0](LICENSE)
+Version 1.6.0 · 25 December 2026 · [GPL-3.0](LICENSE)
 
 > [!IMPORTANT]
 > **Looking for the MCP adapter for AI assistants? → [README_MCP.md](README_MCP.md)**
@@ -76,6 +76,9 @@ The individual steps are explained under [Setup](#setup).
 | [`14_find_plant_images.sh`](14_find_plant_images.sh) | Find plant images containing a data point | uv |
 | [`15_list_plant_image_datapoints.sh`](15_list_plant_image_datapoints.sh) | Data points of a plant image | uv |
 | [`16_draw_plant_image.sh`](16_draw_plant_image.sh) | Redraw a plant image as SVG | uv |
+| **Overview and comparison** | | |
+| [`17_show_faults.sh`](17_show_faults.sh) | Open and flapping faults by building | uv |
+| [`18_compare_consumption.sh`](18_compare_consumption.sh) | Compare the consumption of two periods | uv |
 
 ---
 
@@ -91,7 +94,7 @@ Version **3.8 or newer** is required; scripts 1 to 7 need no additional packages
 missing, install it from <https://www.python.org> or with your system's package manager. If the
 project folder contains a virtual environment named `venv`, the scripts use that one first.
 
-Scripts 8 to 16 use the functions of the MCP adapter and need **uv**. It installs the required
+Scripts 8 to 18 use the functions of the MCP adapter and need **uv**. It installs the required
 packages automatically on first use (internet access needed once):
 
 ```bash
@@ -219,14 +222,22 @@ The query runs page by page with short pauses and puts hardly any load on the BM
 
 ### Search and details (2, 3)
 
-**`2_search_datapoints.sh`** finds data points by search term, e.g. `Zähler`, `kWh` or `Wärmemenge`
-(the texts in the BMS are usually German). Complete result: `ausgabe/search.json`.
+**`2_search_datapoints.sh`** finds data points by one or more words, e.g. `Zähler` or `Atrium Zulufttemp`
+(the texts in the BMS are usually German). All words must occur, in any order; `ä` matches `ae`. The result
+can be limited to a building number and a unit. Complete result: `ausgabe/search.json`.
 
 The first search fetches the complete data point list from the BMS, which can take several minutes.
 The list is then used for 7 days, so further searches are fast. To fetch it again:
 
 ```bash
 ./qanteon.sh datapoints --search kWh --reload
+```
+
+On the command line, `--unit` and `--building` are the filters; quotation marks search for an exact phrase:
+
+```bash
+./qanteon.sh datapoints --search "Zulufttemp Atrium" --unit °C --building 12345678
+./qanteon.sh datapoints --search '"Atrium Zulufttemp"'
 ```
 
 **`3_show_datapoint.sh`** shows all details of a data point including trend information.
@@ -277,6 +288,13 @@ different units each get their own subplot. Result: `ausgabe/Trend_<IDs>_<time>.
 
 1. Find the image by name (**13**) or by data point (**14**). Both show its GUID.
 2. With the GUID, list the data points (**15**) or redraw the image as SVG (**16**).
+
+### Overview and comparison (17, 18)
+
+- **`17_show_faults.sh`:** open faults by building with their duration, flapping data points and the buildings
+  with the most faults. Covers about the last 5 days. Result: `ausgabe/faults_<time>.csv`.
+- **`18_compare_consumption.sh`:** consumption of a period compared with the previous one, last year or any start
+  date. Not corrected for weather. Result: `ausgabe/comparison_<building>_<time>.csv`.
 
 ## Time specifications
 
@@ -396,7 +414,7 @@ differ. Login, data points and trend values are basic functions and should be th
 
 | File or folder | Content |
 |---|---|
-| `1_…` to `16_….sh` | Start scripts, see [Scripts at a glance](#scripts-at-a-glance) |
+| `1_…` to `18_….sh` | Start scripts, see [Scripts at a glance](#scripts-at-a-glance) |
 | `qanteon.sh` | Call with your own parameters (advanced) |
 | `qanteon.ini.default` | Template for the settings |
 | `qanteon.ini` | **Your settings:** address, user name, password (you create this file in step 2) |
@@ -407,6 +425,7 @@ differ. Login, data points and trend values are basic functions and should be th
 | `certificate/` | Optional CA files, normally not needed |
 | `tools/` | Helper scripts |
 | `docs/` | Images for the documentation |
+| `tests/` | Automatic tests with fictitious data |
 
 > [!NOTE]
 > The detailed API description `API-Documentation.md` is not part of the public repository because it is

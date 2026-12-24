@@ -8,7 +8,7 @@ qanteon_mcp.py - MCP server for the Qanteon API client.
 
 Logs in to the BMS (building management system, German: GLT) at startup (settings from
 qanteon.ini, section [glt] or as given by the environment variable QANTEON_GLT) and provides
-the functions of the start scripts 1_ to 16_ as MCP tools (same numbers, all read-only):
+the functions of the start scripts 1_ to 18_ as MCP tools (same numbers, all read-only):
 
 Basic functions:
    1 test_connection                  check certificate/fingerprint + server info
@@ -32,8 +32,13 @@ Plant images (schematics):
   15 list_plant_image_datapoints      list the data points of a plant image
   16 draw_plant_image                 redraw a plant image as SVG (optionally highlight a data point)
 
-The session stays open while the server is running; if it expires (HTTP 401), the server
-logs in again automatically. It logs out on exit.
+Overview and comparison:
+  17 fault_overview                   faults grouped by building: open ones, duration, flapping messages
+  18 compare_consumption              consumption of a period compared with an earlier one
+
+The session is shared by all queries. After 15 minutes without a query, the server logs out and logs
+in again on the next query (environment variable QANTEON_IDLE_MINUTES, 0 = stay logged in). If the
+session expires (HTTP 401), it logs in again automatically. It logs out on exit.
 
 Password: qanteon.ini "passwort" or environment variable QANTEON_PASSWORD
 (it cannot be asked for interactively in MCP mode).
@@ -43,7 +48,7 @@ columns and file names of qanteon_api.py, and the folder "ausgabe" (output).
 
 Start:  uv run --script qanteon_mcp.py      (stdio transport)
 
-Run a single tool without an MCP client (used by the start scripts 8_ to 16_):
+Run a single tool without an MCP client (used by the start scripts 8_ to 18_):
         uv run --script qanteon_mcp.py call trend_chart dpids=G1390,G650 from_time=-24h
 """
 import atexit
@@ -71,7 +76,14 @@ import qanteon_api as qa  # noqa: E402
 import plant_image_svg as svg_renderer  # noqa: E402  (tools/plant_image_svg.py)
 
 BMS = os.environ.get("QANTEON_GLT", qa.DEFAULT_SECTION)
-_lock = threading.Lock()
+_lock = threading.Lock()      # held during every query, so the idle logout never interrupts one
+
+
+def _idle_minutes():
+    try:
+        return max(0.0, float(os.environ.get("QANTEON_IDLE_MINUTES", "15").replace(",", ".")))
+    except ValueError:
+        return 15.0
 
 
 def _err(msg):
@@ -87,6 +99,7 @@ class Session:
         self.section = section
         self.api = None
         self.password = None
+        self.last_used = time.monotonic()
 
     def _config(self):
         ini = qa.read_ini(self.section)
@@ -118,6 +131,7 @@ class Session:
         except SystemExit as e:
             raise RuntimeError(str(e.code)) from None
         self.api, self.user, self.password = api, user, password
+        self.last_used = time.monotonic()
 
     def ensure(self):
         if self.api is None or not self.api.token:
@@ -128,6 +142,20 @@ class Session:
         _err("# Session expired - logging in again")
         self.api = None
         return self.ensure()
+
+    def logout_if_idle(self, seconds):
+        """Logs out if there was no query for `seconds`; ensure() logs in again on the next one."""
+        if not _lock.acquire(blocking=False):
+            return False                 # a query is running
+        try:
+            if not (self.api and self.api.token) or time.monotonic() - self.last_used < seconds:
+                return False
+            _err("# No query for some time - logging out")
+            self.logout()
+            self.api = None
+            return True
+        finally:
+            _lock.release()
 
     def logout(self):
         if self.api and self.api.token:
@@ -183,6 +211,7 @@ def _cli(*args):
                 except RuntimeError as e:
                     code = str(e)
         finally:
+            SESSION.last_used = time.monotonic()
             sys.argv, qa.Qanteon, qa.getpass.getpass = old_argv, old_cls, old_getpass
     text = out.getvalue().rstrip()
     lines = [l for l in log.getvalue().splitlines() if l.strip()]
@@ -210,6 +239,22 @@ def _dpid_ok(dpid):
     return bool(qa.DPID_RE.fullmatch(dpid)) and ".." not in dpid
 
 
+def _start_idle_logout():
+    """Background thread for the idle logout; only for the server, not for single calls."""
+    seconds = _idle_minutes() * 60
+    if not seconds:
+        return
+
+    def watch():
+        while True:
+            time.sleep(min(30, seconds))
+            try:
+                SESSION.logout_if_idle(seconds)
+            except Exception as e:       # the thread must survive a connection problem
+                _err(f"# Idle logout failed: {e}")
+    threading.Thread(target=watch, daemon=True, name="idle-logout").start()
+
+
 # --------------------------------------------------------------------------- MCP
 
 mcp = FastMCP(
@@ -218,7 +263,8 @@ mcp = FastMCP(
         "Read access to a Qanteon building management system (BMS, German: GLT; Kieback&Peter). "
         "Data point IDs start with G (e.g. G15585). Typical workflow: search_datapoints -> "
         "show_datapoint -> query_trend or read_live_values. Several data points: export_trends, "
-        "chart: trend_chart, time programmes: show_schedule, alarms: read_messages, buildings/properties: search_properties, energy consumption: query_consumption. Result files are in the folder "
+        "chart: trend_chart, time programmes: show_schedule, alarms: read_messages, buildings/properties: search_properties, energy consumption: query_consumption. "
+        "Faults by building: fault_overview, comparison of two periods: compare_consumption. Result files are in the folder "
         f"{HERE / 'ausgabe'}. Time formats: 01.11.2026, 01.11.2026 06:00, -7d, -12h, now."
     ),
 )
@@ -236,19 +282,25 @@ async def test_connection() -> str:
 
 
 @mcp.tool()
-async def search_datapoints(search_term: str = "", limit: int = 100, reload: bool = False) -> str:
-    """Script 2: search data points (case-insensitive, searches all fields; the texts in the BMS are
-    usually German, e.g. 'Zaehler', 'Waermemenge', 'kWh'). Without `search_term`: the
-    first `limit` data points. Returns a compact list (dpid | std_text | bms_text | unit); the complete
-    result is stored as JSON in the folder ausgabe. The search uses the stored data point list; it is
-    fetched from the BMS if it is missing or older than 7 days, or with reload=True (several minutes)."""
-    if search_term.strip():
+async def search_datapoints(search_term: str = "", limit: int = 100, reload: bool = False,
+                            unit: str = "", building: str = "") -> str:
+    """Script 2: search data points. All words of `search_term` must occur, in any order and in any field
+    (case-insensitive, ä = ae; the texts in the BMS are usually German, e.g. 'Atrium Zulufttemp',
+    'Wärmemenge'); "text in quotation marks" is searched as an exact phrase.
+    `unit`: only this unit, e.g. 'kWh' or '°C'. `building`: only this building number, e.g. '68006841'.
+    Without search term and filters: the first `limit` data points. Returns a compact list with at most
+    `limit` lines (dpid | std_text | bms_text | unit); the complete result is stored as JSON in the folder
+    ausgabe. The search uses the stored data point list; it is fetched from the BMS if it is missing or
+    older than 7 days, or with reload=True (several minutes)."""
+    n = max(1, int(limit))
+    filters = [x for name, v in (("--search", search_term), ("--unit", unit), ("--building", building))
+               if v.strip() for x in (f"{name}={v.strip()}",)]
+    if filters:
         out = "ausgabe/search.json"
-        text = await _run("--out", out, "datapoints", "--search", search_term.strip(),
-                          *(["--reload"] if reload else []))
+        text = await _run("--out", out, "datapoints", *filters, *(["--reload"] if reload else []))
     else:
         out = "ausgabe/datapoints_page1.json"
-        text = await _run("--out", out, "datapoints", "--limit", str(max(1, int(limit))))
+        text = await _run("--out", out, "datapoints", "--limit", str(n))
     if "ERROR:" in text:
         return text
     try:
@@ -257,11 +309,11 @@ async def search_datapoints(search_term: str = "", limit: int = 100, reload: boo
         return text
     entries = qa.items_of(data) if not isinstance(data, list) else data
     lines = [f"{len(entries)} data points (complete list in {HERE / out})", "dpid | std_text | bms_text | unit"]
-    for e in entries[:500]:
+    for e in entries[:n]:
         if isinstance(e, dict):
             lines.append(" | ".join(str(e.get(k, "") or "") for k in ("dpid", "std_text", "bms_text", "unit")))
-    if len(entries) > 500:
-        lines.append(f"... {len(entries) - 500} more, see file")
+    if len(entries) > n:
+        lines.append(f"... {len(entries) - n} more - add search words or filters, or increase limit")
     return "\n".join(lines)
 
 
@@ -353,6 +405,8 @@ def _get(path, params=None, headers=None):
                 st, p = api.request("GET", path, params, None, headers)
         except SystemExit as e:
             raise RuntimeError(str(e.code)) from None
+        finally:
+            SESSION.last_used = time.monotonic()
     for line in log.getvalue().splitlines():
         _err(line)
     return st, p
@@ -562,7 +616,7 @@ MAX_CHART = 6
 COLOURS = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17"]
 WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 OPERATING_REASONS = {"TO_OPERATION", "TO_IDLE", "TO_NORMAL", "ACKNOWLEDGED"}
-MESSAGE_LIMITS = (500, 2000, 8000, 20000)
+MESSAGE_LIMITS = (500, 2000, 10000)      # the BMS rejects more than 10000 (HTTP 420)
 
 
 def _stamp():
@@ -1010,6 +1064,42 @@ def _local(iso):
         return iso
 
 
+def _created(message):
+    return dt.datetime.fromisoformat(message["created"])
+
+
+def _reasons(message):
+    return {e.get("reason") for e in message.get("events", []) if e.get("type") != "USER"}
+
+
+def _is_alarm(message):
+    return bool(_reasons(message) - OPERATING_REASONS)
+
+
+def _fetch_messages(cutoff, dpid=""):
+    """Messages created since `cutoff` -> (messages, total number, period complete?, number read).
+    The BMS ignores 'offset' for /api/issues (always returns the latest ones) - therefore increase
+    the limit step by step until the oldest message is before the time limit."""
+    messages, total, complete = [], None, False
+    for limit in MESSAGE_LIMITS:
+        params = {"limit": limit, "offset": 0}
+        if dpid:
+            params["filter"] = f'"dpid::{dpid}"'
+        st, p = _get("/api/issues", params)
+        if st == 204:
+            messages, complete = [], True
+            break
+        if st != 200 or not isinstance(p, dict):
+            raise RuntimeError(f"Messages: HTTP {st} {qa.STATUS_TEXT.get(st, '')}")
+        total = p.get("filtered_issue_count", total)
+        messages = p.get("issues") or []
+        if len(messages) < limit or _created(messages[-1]) < cutoff:
+            complete = True
+            break
+        time.sleep(qa.PAGE_PAUSE_S)
+    return [m for m in messages if _created(m) >= cutoff], total, complete, len(messages)
+
+
 @mcp.tool()
 async def read_messages(hours: float = 24, alarms_only: bool = True, open_only: bool = False,
                           dpid: str = "", max_entries: int = 200) -> str:
@@ -1018,51 +1108,25 @@ async def read_messages(hours: float = 24, alarms_only: bool = True, open_only: 
     and only shows messages with an alarm/fault reason (e.g. TO_ALARM, TO_FAULT).
     open_only=True only shows messages that have not ended yet. `dpid` limits the result to one data point,
     `max_entries` the number of lines. Returns statistics by reason and the list (latest first); complete
-    data as JSON in ausgabe/messages_<time>.json. At most the latest 20000 messages are read (about 5 days)."""
+    data as JSON in ausgabe/messages_<time>.json. At most the latest 10000 messages are read (about 5 days)."""
     def run():
         d = dpid.strip()
         if d and not _dpid_ok(d):
             raise RuntimeError(f"Invalid data point ID: {d!r}")
         cutoff = dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=max(0.1, float(hours)))
-        # The BMS ignores 'offset' for /api/issues (always returns the latest ones) - therefore increase
-        # the limit step by step until the oldest message is before the time limit.
-        all_messages, total, complete = [], None, False
-        for limit in MESSAGE_LIMITS:
-            params = {"limit": limit, "offset": 0}
-            if d:
-                params["filter"] = f'"dpid::{d}"'
-            st, p = _get("/api/issues", params)
-            if st == 204:
-                all_messages, complete = [], True
-                break
-            if st != 200 or not isinstance(p, dict):
-                raise RuntimeError(f"Messages: HTTP {st} {qa.STATUS_TEXT.get(st, '')}")
-            total = p.get("filtered_issue_count", total)
-            all_messages = p.get("issues") or []
-            if len(all_messages) < limit or dt.datetime.fromisoformat(all_messages[-1]["created"]) < cutoff:
-                complete = True
-                break
-            time.sleep(qa.PAGE_PAUSE_S)
-        in_window = [i for i in all_messages if dt.datetime.fromisoformat(i["created"]) >= cutoff]
-
-        def reasons(i):
-            return {e.get("reason") for e in i.get("events", []) if e.get("type") != "USER"}
-
-        def is_alarm(i):
-            return bool(reasons(i) - OPERATING_REASONS)
-
+        in_window, total, complete, n_read = _fetch_messages(cutoff, d)
         statistics = {}
         for i in in_window:
-            for g in reasons(i):
+            for g in _reasons(i):
                 statistics[g] = statistics.get(g, 0) + 1
-        selection = [i for i in in_window if (not alarms_only or is_alarm(i)) and (not open_only or not i.get("closed"))]
+        selection = [i for i in in_window if (not alarms_only or _is_alarm(i)) and (not open_only or not i.get("closed"))]
         _write_json(OUTPUT / f"messages_{_stamp()}.json", selection)
         z = [f"Messages since {cutoff.astimezone():%d.%m.%Y %H:%M}" + (f" for {d}" if d else "") +
-             f": {len(in_window)} (with alarm reason: {sum(map(is_alarm, in_window))}, "
+             f": {len(in_window)} (with alarm reason: {sum(map(_is_alarm, in_window))}, "
              f"open: {sum(1 for i in in_window if not i.get('closed'))})",
              "By reason: " + ", ".join(f"{g} {n}" for g, n in sorted(statistics.items(), key=lambda x: -x[1]))]
         if not complete:
-            z.append(f"NOTE: only the latest {len(all_messages)} of {total} messages were read - the period is not complete.")
+            z.append(f"NOTE: only the latest {n_read} of {total} messages were read - the period is not complete.")
         z += ["", f"{len(selection)} shown" + (" (alarms only)" if alarms_only else "") + (" (open only)" if open_only else ""),
               "Start | End | dpid | Plain text | Reason/value/prio | Acknowledged"]
         for i in selection[:max(1, int(max_entries))]:
@@ -1224,6 +1288,164 @@ async def search_properties(search_term: str = "", buildings_only: bool = False,
     return await _error_text(run)
 
 
+# ---- fault overview
+
+FLAPPING_COUNT = 5           # this many faults of one data point within 24 hours = flapping
+
+
+def _duration(seconds):
+    m = int(max(0, seconds) // 60)
+    if m < 60:
+        return f"{m} min"
+    if m < 48 * 60:
+        return f"{m // 60} h {m % 60:02d} min"
+    return f"{m // 1440} d {m % 1440 // 60} h"
+
+
+def _most_within_24h(starts):
+    """Largest number of times within any 24 hours; `starts` sorted in ascending order."""
+    best = first = 0
+    for i, t in enumerate(starts):
+        while t - starts[first] > dt.timedelta(hours=24):
+            first += 1
+        best = max(best, i - first + 1)
+    return best
+
+
+def _group_faults(messages, now):
+    """Groups fault messages by data point (or plain text, if there is none) -> list of dicts."""
+    groups = {}
+    for m in messages:
+        text = " ".join(str(m.get("bms_text") or "").split())
+        g = groups.setdefault(m.get("dpid") or text, {"dpid": m.get("dpid") or "-", "text": text, "messages": []})
+        g["messages"].append(m)
+    for g in groups.values():
+        ms = sorted(g.pop("messages"), key=_created)
+        starts = [_created(m) for m in ms]
+        still_open = [m for m in ms if not m.get("closed")]
+        number = re.match(r"\d{8}", g["text"])
+        alarm = next((e for e in ms[-1].get("events", []) if e.get("reason") not in OPERATING_REASONS), {})
+        g.update(
+            building=number.group(0) if number else "",
+            count=len(ms), per_day=_most_within_24h(starts), last=starts[-1],
+            open_since=_created(still_open[0]) if still_open else None,
+            acknowledged=bool(still_open) and any(e.get("reason") == "ACKNOWLEDGED" for m in still_open
+                                                  for e in m.get("events", [])),
+            active=sum(((dt.datetime.fromisoformat(m["closed"]) if m.get("closed") else now) - _created(m)).total_seconds()
+                       for m in ms),
+            value=next((v for v in (" ".join(str(alarm.get(k) or "").split()) for k in ("value", "text", "reason"))
+                        if v.strip("-| ")), ""))
+        g["flapping"] = g["per_day"] >= FLAPPING_COUNT
+    return list(groups.values())
+
+
+def _building_names():
+    names = {}
+    try:
+        for _, n, _ in _properties():
+            label = " ".join(str(n.get("label", "")).split())
+            for number in BUILDING_NO_RE.findall(label):
+                names.setdefault(number, label)
+    except RuntimeError as e:
+        _err(f"# building names not available: {e}")
+    return names
+
+
+@mcp.tool()
+async def fault_overview(hours: float = 120, building: str = "", max_entries: int = 40) -> str:
+    """Script 17: condensed overview of the faults of the last `hours` hours (read-only, from GET /api/issues):
+    open faults grouped by building, the longest first; flapping data points (at least 5 faults
+    within 24 hours) with their number instead of a line for each message; buildings with the most faults;
+    leakage warnings of the EMS. Better than read_messages for 'What is broken?' or 'Where are the problems?'.
+    `building`: only this building number (or its start), e.g. '68006841'. `max_entries`: lines per section.
+    The BMS only returns the latest 10000 messages (about 5 days); faults that started earlier and are
+    still open do not appear. Complete data as CSV in ausgabe/faults_<time>.csv."""
+    def run():
+        now = dt.datetime.now(dt.timezone.utc)
+        cutoff = now - dt.timedelta(hours=max(0.1, float(hours)))
+        messages, total, complete, n_read = _fetch_messages(cutoff)
+        number = building.strip()
+        alarms = [m for m in messages if _is_alarm(m) and str(m.get("bms_text") or "").strip().startswith(number)]
+        leakage = [m for m in alarms if "LEAKAGE" in _reasons(m)]
+        faults = _group_faults([m for m in alarms if "LEAKAGE" not in _reasons(m)], now)
+        names = _building_names()
+        n = max(1, int(max_entries))
+        since = cutoff
+        if not complete and messages:
+            since = _created(messages[-1])
+        open_faults = sorted((g for g in faults if g["open_since"]), key=lambda g: g["open_since"])
+        flapping = sorted((g for g in faults if g["flapping"]), key=lambda g: -g["count"])
+        z = [f"Faults since {since.astimezone():%d.%m.%Y %H:%M}" + (f" in building {number}" if number else "") +
+             f": {sum(g['count'] for g in faults)} messages from {len(faults)} data points, "
+             f"{len(open_faults)} open, {len(flapping)} flapping"]
+        if not complete:
+            z.append(f"NOTE: only the latest {n_read} of {total} messages can be read - the requested period is not complete.")
+        z.append("Faults that started before this time and are still open are not included.")
+
+        z += ["", f"Open faults ({len(open_faults)}), by building, longest first:"]
+        by_building = {}
+        for g in open_faults[:n]:
+            by_building.setdefault(g["building"], []).append(g)
+        for b, entries in by_building.items():
+            z.append(f"  {names.get(b, b) or 'without building number'}")
+            for g in entries:
+                z.append(f"    since {g['open_since'].astimezone():%d.%m. %H:%M} ({_duration((now - g['open_since']).total_seconds())}) | "
+                         f"{g['dpid']} | {g['text']} | {g['value']}"
+                         + (f" | {g['count']} times in the period" if g["count"] > 1 else "")
+                         + (" | FLAPPING" if g["flapping"] else "")
+                         + (" | acknowledged" if g["acknowledged"] else ""))
+        if len(open_faults) > n:
+            z.append(f"  ... {len(open_faults) - n} more, see CSV")
+        if not open_faults:
+            z.append("  none")
+
+        if flapping:
+            z += ["", f"Flapping (at least {FLAPPING_COUNT} faults within 24 hours):",
+                  "  dpid | plain text | faults | most within 24 h | total duration | last"]
+            z += [f"  {g['dpid']} | {g['text']} | {g['count']} | {g['per_day']} | {_duration(g['active'])} | "
+                  f"{g['last'].astimezone():%d.%m. %H:%M}" for g in flapping[:n]]
+            if len(flapping) > n:
+                z.append(f"  ... {len(flapping) - n} more, see CSV")
+
+        if not number and faults:
+            totals = {}
+            for g in faults:
+                e = totals.setdefault(g["building"], [0, 0, 0])
+                e[0] += g["count"]
+                e[1] += 1
+                e[2] += bool(g["open_since"])
+            z += ["", "Buildings with the most faults (messages / data points / open):"]
+            z += [f"  {names.get(b, b) or 'without building number'}: {c} / {p} / {o}"
+                  for b, (c, p, o) in sorted(totals.items(), key=lambda x: -x[1][0])[:10]]
+
+        if leakage:
+            unchecked = {str(m.get("bms_text")).strip() for m in leakage
+                         if any("no measuring points" in str(e.get("text")) for e in m.get("events", []))}
+            warnings = {}
+            for m in leakage:                                        # latest first
+                text = str(m.get("bms_text")).strip()
+                if text not in unchecked:
+                    warnings.setdefault(text, _created(m))
+            z += ["", "Leakage check of the EMS (one message per day as long as the condition persists):"]
+            z += [f"  WARNING {t} (last reported {d.astimezone():%d.%m. %H:%M})" for t, d in warnings.items()]
+            if unchecked:
+                z.append(f"  {len(unchecked)} meters could not be checked (no measuring points available)")
+
+        out = OUTPUT / f"faults_{_stamp()}.csv"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        with open(out, "w", encoding="utf-8-sig", newline="") as fh:
+            w = csv.writer(fh, delimiter=";")
+            w.writerow(["building", "dpid", "plain_text", "value", "faults", "most_within_24h", "flapping",
+                        "open_since", "last_start", "total_duration_h"])
+            for g in sorted(faults, key=lambda g: (g["building"], -g["count"])):
+                w.writerow([g["building"], g["dpid"], g["text"], g["value"], g["count"], g["per_day"],
+                            "yes" if g["flapping"] else "no",
+                            f"{g['open_since'].astimezone():%d.%m.%Y %H:%M}" if g["open_since"] else "",
+                            f"{g['last'].astimezone():%d.%m.%Y %H:%M}", qa.num_de(round(g["active"] / 3600, 2))])
+        return "\n".join(z + ["", f"CSV: {out}"])
+    return await _error_text(run)
+
+
 # --------------------------------------------------------------------------- Consumption (EMS)
 
 INTERVALS = {"VIERTELSTUNDE": "QUARTERHOUR", "QUARTERHOUR": "QUARTERHOUR", # German values still accepted
@@ -1301,6 +1523,79 @@ def _consumption_get(item, utility_id, t0, t1, interval, with_costs):
     return p
 
 
+def _consumption_target(o, reload=False):
+    """Resolves building number, name, GUID, data point ID or consumption point (V65) for the EMS.
+    -> ((EMS item, name), [media], notes, message); message is set if the target is not clear."""
+    consumption_points = _ems_list("/api/consumption-datapoints", "ems_consumption_points.json", reload)
+    notes = []
+    if re.fullmatch(r"[Vv]\d+", o):
+        v = next((x for x in consumption_points if x.get("id", "").upper() == o.upper()), None)
+        if not v:
+            raise RuntimeError(f"Consumption point {o} not found.")
+        resolved = (v["id"], v.get("name", ""))
+        media = [v.get("utility_id")]
+    else:
+        nodes = _properties(reload)
+        if re.fullmatch(r"[Gg]\d+", o) and _dpid_ok(o.upper()):
+            text, _ = _dp_info(o.upper())
+            mt = re.match(r"(\d{8})", text)
+            if not mt:
+                raise RuntimeError(f"{o.upper()} {text}: no building number in the plain text.")
+            notes.append(f"{o.upper()} {text} -> building {mt.group(1)}")
+            o = mt.group(1)
+        ol = o.lower()
+        matches = [(t, n) for t, n, _ in nodes if ol == str(n.get("guid", "")).lower()]
+        if not matches:
+            matches = [(t, n) for t, n, _ in nodes if ol in str(n.get("label", "")).lower()]
+        if not matches:
+            return None, [], notes, "\n".join(notes + [f"No building/property found for '{o}'."])
+        if len(matches) > 1:
+            exact = [x for x in matches if str(x[1].get("label", "")).lower().startswith(ol)]
+            matches = exact if len(exact) == 1 else matches
+        if len(matches) > 1:
+            return None, [], notes, "\n".join(notes + [f"{len(matches)} matches for '{o}' - please be more specific "
+                                        "(building number or GUID):"] +
+                             [f"  {FAC_TYPES.get(n.get('type'), n.get('type'))}: {str(n.get('label')).strip()} | {n.get('guid')}"
+                              for _, n in matches[:30]])
+        _, n = matches[0]
+        ids = set()
+
+        def collect(k):
+            ids.add(k.get("guid"))
+            for c in k.get("children") or []:
+                collect(c)
+        collect(n)
+        resolved = (n["guid"], str(n.get("label", "")).strip())
+        media = sorted({x.get("utility_id") for x in consumption_points if x.get("facility_id") in ids and x.get("utility_id")})
+        if not media:
+            return None, [], notes, "\n".join(notes + [f"{resolved[1]}: no EMS consumption points configured."])
+    return resolved, media, notes, None
+
+
+def _consumption_values(item, media, medium, t0, t1, iv, with_costs=False):
+    """Queries the consumption per medium -> [(medium, unit, [(time stamp, value, costs)])]."""
+    cache = _media_cache()
+    ml = medium.strip().lower()
+    ml = MEDIUM_SYNONYMS.get(ml, ml)
+    if ml:
+        known = [m_ for m_ in media if str(m_) in cache]
+        matching = [m_ for m_ in known if ml in str(cache[str(m_)].get("name", "")).lower()]
+        media = matching + [m_ for m_ in media if str(m_) not in cache]
+    results = []
+    for mid in media:
+        p = _consumption_get(item, mid, t0, t1, iv, with_costs)
+        time.sleep(qa.PAGE_PAUSE_S)
+        if not p:
+            continue
+        u = p.get("utility") or {}
+        if ml and ml not in str(u.get("name", "")).lower():
+            continue
+        values = [(w.get("timestamp"), w.get("value"), w.get("costs", w.get("cost")))
+                 for it in p.get("items") or [] for w in it.get("values") or []]
+        results.append((u, p.get("unit") or u.get("unit") or "", values))
+    return results
+
+
 @mcp.tool()
 async def query_consumption(target: str, from_time: str = "-7d", to_time: str = "now", interval: str = "day",
                              medium: str = "", with_costs: bool = False, reload: bool = False) -> str:
@@ -1329,68 +1624,11 @@ async def query_consumption(target: str, from_time: str = "-7d", to_time: str = 
                               "MONTH": 2.6e9, "YEAR": 3.15e10}[iv]
         if points > 3000:
             raise RuntimeError(f"Too many values ({points:.0f}) - choose a larger interval or a shorter period.")
-        consumption_points = _ems_list("/api/consumption-datapoints", "ems_consumption_points.json", reload)
-        notes = []
-        if re.fullmatch(r"[Vv]\d+", o):
-            v = next((x for x in consumption_points if x.get("id", "").upper() == o.upper()), None)
-            if not v:
-                raise RuntimeError(f"Consumption point {o} not found.")
-            resolved = (v["id"], v.get("name", ""))
-            media = [v.get("utility_id")]
-        else:
-            nodes = _properties(reload)
-            if re.fullmatch(r"[Gg]\d+", o) and _dpid_ok(o.upper()):
-                text, _ = _dp_info(o.upper())
-                mt = re.match(r"(\d{8})", text)
-                if not mt:
-                    raise RuntimeError(f"{o.upper()} {text}: no building number in the plain text.")
-                notes.append(f"{o.upper()} {text} -> building {mt.group(1)}")
-                o = mt.group(1)
-            ol = o.lower()
-            matches = [(t, n) for t, n, _ in nodes if ol == str(n.get("guid", "")).lower()]
-            if not matches:
-                matches = [(t, n) for t, n, _ in nodes if ol in str(n.get("label", "")).lower()]
-            if not matches:
-                return "\n".join(notes + [f"No building/property found for '{o}'."])
-            if len(matches) > 1:
-                exact = [x for x in matches if str(x[1].get("label", "")).lower().startswith(ol)]
-                matches = exact if len(exact) == 1 else matches
-            if len(matches) > 1:
-                return "\n".join(notes + [f"{len(matches)} matches for '{o}' - please be more specific "
-                                            "(building number or GUID):"] +
-                                 [f"  {FAC_TYPES.get(n.get('type'), n.get('type'))}: {str(n.get('label')).strip()} | {n.get('guid')}"
-                                  for _, n in matches[:30]])
-            _, n = matches[0]
-            ids = set()
-
-            def collect(k):
-                ids.add(k.get("guid"))
-                for c in k.get("children") or []:
-                    collect(c)
-            collect(n)
-            resolved = (n["guid"], str(n.get("label", "")).strip())
-            media = sorted({x.get("utility_id") for x in consumption_points if x.get("facility_id") in ids and x.get("utility_id")})
-            if not media:
-                return "\n".join(notes + [f"{resolved[1]}: no EMS consumption points configured."])
-        cache = _media_cache()
-        ml = medium.strip().lower()
-        ml = MEDIUM_SYNONYMS.get(ml, ml)
-        if ml:
-            known = [m_ for m_ in media if str(m_) in cache]
-            matching = [m_ for m_ in known if ml in str(cache[str(m_)].get("name", "")).lower()]
-            media = matching + [m_ for m_ in media if str(m_) not in cache]
-        results = []
-        for mid in media:
-            p = _consumption_get(resolved[0], mid, t0, t1, iv, with_costs)
-            time.sleep(qa.PAGE_PAUSE_S)
-            if not p:
-                continue
-            u = p.get("utility") or {}
-            if ml and ml not in str(u.get("name", "")).lower():
-                continue
-            values = [(w.get("timestamp"), w.get("value"), w.get("costs", w.get("cost")))
-                     for it in p.get("items") or [] for w in it.get("values") or []]
-            results.append((u, p.get("unit") or u.get("unit") or "", values, p))
+        resolved, media, notes, message = _consumption_target(o, reload)
+        if message:
+            return message
+        results = [(u, unit, values) for u, unit, values in
+                   _consumption_values(resolved[0], media, medium, t0, t1, iv, with_costs)]
         if not results:
             return "\n".join(notes + [f"{resolved[1]}: no consumption values" + (f" for medium '{medium}'" if medium else "") + "."])
         stamp = _stamp()
@@ -1400,7 +1638,7 @@ async def query_consumption(target: str, from_time: str = "-7d", to_time: str = 
         with open(out, "w", encoding="utf-8-sig", newline="") as fh:
             w = csv.writer(fh, delimiter=";")
             w.writerow(["target", "medium", "unit", "time", "consumption", "costs"])
-            for u, unit, values, _ in results:
+            for u, unit, values in results:
                 figures = [v for _, v, _ in values if isinstance(v, (int, float))]
                 total_sum = sum(figures)
                 z += ["", f"{u.get('name')} [{unit}]: total {_quantity(total_sum)} {unit}"
@@ -1428,6 +1666,143 @@ async def query_consumption(target: str, from_time: str = "-7d", to_time: str = 
         z += ["", f"CSV: {out}",
               "Note: the current interval is incomplete (value up to now)." if t1 >= int(time.time() * 1000) - 60_000 else ""]
         return "\n".join(x for x in z if x is not None).rstrip()
+    return await _error_text(run)
+
+
+# ---- comparison of two periods
+
+def _floor(t, hourly):
+    return t.replace(minute=0, second=0, microsecond=0) if hourly else t.replace(hour=0, minute=0, second=0, microsecond=0)
+
+
+def _comparison_periods(t0, t1, compare_with="previous"):
+    """t0/t1 (ms) -> (start, end, start of the comparison, hourly); `end` is exclusive.
+    Up to 31 days hourly values are used, so that a period up to now is compared up to the same time of day;
+    beyond that, whole days. 'previous' and 'last year' shift by whole weeks, so the weekdays match."""
+    start = dt.datetime.fromtimestamp(t0 / 1000)
+    end = dt.datetime.fromtimestamp(t1 / 1000) + dt.timedelta(seconds=1)      # 23:59:59 -> 00:00
+    hourly = end - start <= dt.timedelta(days=31, hours=1)
+    start, end = _floor(start, hourly), _floor(end, hourly)
+    if end <= start:
+        raise RuntimeError("The period is too short: at least one full hour (over 31 days: one full day).")
+    how = (compare_with or "previous").strip().lower().replace("_", " ")
+    if how in ("previous", "previous period", "vorwoche", "vorher"):
+        weeks = -(-(end - start) // dt.timedelta(weeks=1))                     # rounded up
+        other = start - dt.timedelta(weeks=weeks)
+    elif how in ("last year", "year", "vorjahr"):
+        other = start - dt.timedelta(weeks=52)
+        if other + (end - start) > start:
+            raise RuntimeError("The period is longer than a year.")
+    else:
+        try:
+            other = _floor(dt.datetime.fromtimestamp(qa.parse_time(how) / 1000), hourly)
+        except (ValueError, SystemExit):
+            raise RuntimeError("compare_with: 'previous', 'last year' or the start of the comparison period, "
+                               "e.g. 01.12.2025.") from None
+    return start, end, other, hourly
+
+
+def _change(a, b):
+    """Change from b (comparison) to a (period) in percent."""
+    if not b:
+        return "-"
+    return f"{(a - b) / abs(b) * 100:+.1f} %".replace(".", ",")
+
+
+@mcp.tool()
+async def compare_consumption(target: str, from_time: str = "-7d", to_time: str = "now",
+                              compare_with: str = "previous", medium: str = "", reload: bool = False) -> str:
+    """Script 18: compare the consumption of a period with an earlier one of the same length (EMS, read-only).
+    `target` and `medium` as for query_consumption, time formats as for query_trend.
+    `compare_with`: 'previous' (default; the same weekdays directly before, shifted by whole weeks,
+    e.g. this week against last week), 'last year' (52 weeks earlier, same weekdays) or the start of the
+    comparison period, e.g. '01.12.2025'. A period up to now is compared up to the same time of day.
+    Only hours (over 31 days: days) with values in both periods are compared, because EMS meter values
+    often arrive with a delay. Returns totals, difference and percentage per medium and a daily table; complete data as CSV in
+    ausgabe/comparison_<target>_<time>.csv. The values are NOT corrected for weather or public holidays -
+    say so when interpreting heat consumption."""
+    def run():
+        o = target.strip()
+        if not o:
+            raise RuntimeError("Specify target, e.g. 54003015, 'Haus 6', V65 or G3683.")
+        t0, t1 = _period(from_time, to_time)
+        start, end, other, hourly = _comparison_periods(t0, t1, compare_with)
+        resolved, media, notes, message = _consumption_target(o, reload)
+        if message:
+            return message
+        iv = "HOUR" if hourly else "DAY"
+        length = end - start
+        step = dt.timedelta(hours=1) if hourly else dt.timedelta(days=1)
+        steps = round(length / step)
+
+        def fetch(begin):
+            values = _consumption_values(resolved[0], media, medium, int(begin.timestamp() * 1000),
+                                         int((begin + length).timestamp() * 1000) - 1000, iv)
+            result = {}
+            for u, unit, entries in values:
+                by_step = {}                                 # step (hour or day) since the start -> value
+                for ts, v, _ in entries:
+                    if not isinstance(v, (int, float)):
+                        continue
+                    t = dt.datetime.fromisoformat(ts)
+                    t = t.astimezone().replace(tzinfo=None) if t.tzinfo else t
+                    if begin <= t < begin + length:
+                        i = (t - begin) // step
+                        by_step[i] = by_step.get(i, 0) + v
+                result[u.get("id") or u.get("name")] = (u.get("name"), unit, by_step)
+            return result
+
+        now_values, before = fetch(start), fetch(other)
+        if not now_values and not before:
+            return "\n".join(notes + [f"{resolved[1]}: no consumption values" + (f" for medium '{medium}'" if medium else "") + "."])
+        fmt = "%a %d.%m.%Y %H:%M"
+        z = notes + [f"Comparison {resolved[1]}",
+                     f"  A period:     {start:{fmt}} to {end:{fmt}}",
+                     f"  B comparison: {other:{fmt}} to {other + length:{fmt}}"]
+        name = re.sub(r"[^A-Za-z0-9ÄÖÜäöüß_-]+", "_", resolved[1])[:40].strip("_") or "target"
+        out = OUTPUT / f"comparison_{name}_{_stamp()}.csv"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        n_days = (end - dt.timedelta(seconds=1)).date().toordinal() - start.date().toordinal() + 1
+        with open(out, "w", encoding="utf-8-sig", newline="") as fh:
+            w = csv.writer(fh, delimiter=";")
+            w.writerow(["target", "medium", "unit", "date_a", "consumption_a", "date_b", "consumption_b", "difference"])
+            for key in dict.fromkeys([*now_values, *before]):
+                medium_name, unit, _ = now_values.get(key) or before[key]
+                steps_a = now_values.get(key, (None, None, {}))[2]
+                steps_b = before.get(key, (None, None, {}))[2]
+                z += ["", f"{medium_name} [{unit}]"]
+                common = sorted(steps_a.keys() & steps_b.keys())      # only compare what both periods have
+                if not common:
+                    z.append("  no comparison possible: no values in "
+                             + ("A and B" if not steps_a and not steps_b else "A" if not steps_a else
+                                "B" if not steps_b else "the same hours of A and B"))
+                    continue
+                days_a, days_b = {}, {}
+                for i in common:
+                    day = ((start + i * step).date() - start.date()).days
+                    days_a[day] = days_a.get(day, 0) + steps_a[i]
+                    days_b[day] = days_b.get(day, 0) + steps_b[i]
+                a, b = sum(days_a.values()), sum(days_b.values())
+                z.append(f"  A {_quantity(a)} | B {_quantity(b)} | difference {'+' if a > b else ''}{_quantity(a - b)} {unit} ({_change(a, b)})")
+                if len(common) < steps:
+                    last = start + (common[-1] + 1) * step
+                    z.append(f"  NOTE: values for both periods exist for {len(common)} of {steps} {'hours' if hourly else 'days'} "
+                             f"(A up to {last:%d.%m. %H:%M}); only these are compared.")
+                if not a or not b:
+                    z.append("  CAUTION: total is 0 - meter without consumption or data collection interrupted.")
+                for i in range(n_days):
+                    da, db = start.date() + dt.timedelta(days=i), other.date() + dt.timedelta(days=i)
+                    va, vb = days_a.get(i), days_b.get(i)
+                    diff = va - vb if va is not None and vb is not None else None
+                    w.writerow([resolved[1], medium_name, unit, f"{da:%d.%m.%Y}", "" if va is None else qa.num_de(va),
+                                f"{db:%d.%m.%Y}", "" if vb is None else qa.num_de(vb), "" if diff is None else qa.num_de(diff)])
+                    if i < 31:
+                        z.append(f"  {da:%a %d.%m.}: {_quantity(va)} | {db:%a %d.%m.}: {_quantity(vb)}"
+                                 + (f" | {_change(va, vb)}" if diff is not None else ""))
+                if n_days > 31:
+                    z.append(f"  ... {n_days - 31} more days, see CSV")
+        z += ["", "Not corrected for weather or public holidays.", f"CSV: {out}"]
+        return "\n".join(z)
     return await _error_text(run)
 
 
@@ -1493,6 +1868,7 @@ def main():
         # Start the server anyway; the tools try to log in again and report the error.
         _err(f"# Qanteon-MCP: login at startup failed: {e}")
     atexit.register(SESSION.logout)
+    _start_idle_logout()
     mcp.run()
 
 

@@ -1,4 +1,4 @@
-# Shared functions for the start scripts 1_ to 16_. Included with "source", do not run directly.
+# Shared functions for the start scripts 1_ to 18_. Included with "source", do not run directly.
 #
 # Every start script accepts a section name from qanteon.ini to use another BMS,
 # e.g.  ./1_test_connection.sh testplant   (default: glt)
@@ -57,7 +57,7 @@ prepare_client() {
   fail "Python 3.8 or newer is missing. See README.md, step 1."
 }
 
-# ---------------------------------------------------------------- Scripts 8_ to 16_: qanteon_mcp.py
+# ---------------------------------------------------------------- Scripts 8_ to 18_: qanteon_mcp.py
 
 # prepare_tool [section]: checks for uv, which installs the required packages on first use.
 prepare_tool() {
