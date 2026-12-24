@@ -1,0 +1,21 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Unit tests (fictitious data, no BMS needed)
+        run: uv run --no-project --python 3.12 --with 'mcp<2' --with matplotlib python -m unittest discover -s tests -v
+      - name: Client with the oldest supported Python version
+        run: uv run --no-project --python 3.8 python qanteon_api.py --help
+      - name: Syntax of the shell scripts
+        run: for f in *.sh tools/*.sh; do bash -n "$f"; done

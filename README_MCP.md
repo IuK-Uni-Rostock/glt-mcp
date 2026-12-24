@@ -450,7 +450,7 @@ Building blocks:
 Each tool has a number and a start script `<number>_….sh`; add it to the header of `qanteon_mcp.py`, the table
 above and `README.md`. The tests check that these match.
 
-**Tests** use fictitious data and need neither a BMS nor `qanteon.ini`. Run them before every commit:
+**Tests** use fictitious data and need neither a BMS nor `qanteon.ini`. GitHub also runs them on every push:
 
 ```bash
 uv run --no-project --python 3.12 --with 'mcp<2' --with matplotlib python -m unittest discover -s tests
