@@ -9,9 +9,8 @@ the BMS.
 It builds on the command-line client `qanteon_api.py` and uses the same configuration
 (`qanteon.ini`), the same certificate check and the same list of permitted read paths.
 
-> **Note on language:** the adapter is in English. The INI keys and the messages and CSV column
-> names of the underlying client `qanteon_api.py` are German; they are quoted exactly as they
-> appear. German input values such as `jetzt`, `Tag` or `voll` are still accepted.
+> **Note on language:** the adapter is in English. The INI keys, the CSV column names and the
+> names of some result files are German because existing evaluations depend on them. German input values such as `jetzt`, `Tag` or `voll` are still accepted.
 
 ---
 
@@ -150,11 +149,12 @@ Reads the server certificate, compares the fingerprint with the INI file and onl
 if they match. Result: versions of BMS, EMS and database; stored in
 `ausgabe/serverinfo_<glt>.json`.
 
-### `search_datapoints(search_term="", limit=100)`
+### `search_datapoints(search_term="", limit=100, reload=False)`
 Searches all fields of all data points (case-insensitive), e.g. `"68006841"`
 (building number), `"Außentemperatur"` (outdoor temperature), `"kWh"`. Without a search term:
-the first `limit` entries. The search loads the entire data point list page by page – this
-takes a few seconds on large installations.
+the first `limit` entries. The search uses the stored data point list
+(`ausgabe/datapoints_cache_<glt>.json`). It is fetched from the BMS if it is missing or older than
+7 days, or with `reload=True`; on large installations this takes several minutes.
 
 ### `show_datapoint(dpid)`
 All properties of a data point including the trend log configuration.
@@ -260,6 +260,7 @@ Everything is stored in the folder `ausgabe/` (output):
 | `export_<glt>_<time>[_reduced].csv` | Exports of several data points |
 | `consumption_<target>_<time>.csv` | EMS consumption |
 | `messages_<time>.json`, `schedule_<dpid>.json` | Raw data |
+| `datapoints_cache_<glt>.json` | Data point list for the search (cache, 7 days) |
 | `facilities.json` | Property tree (cache, refreshed with `reload=True`) |
 | `plantimages*.json` | Plant images (cache) |
 | `ems_consumption_points.json`, `ems_media.json` | EMS master data (cache) |
@@ -312,7 +313,7 @@ Observed on Qanteon 1.14 and taken into account here:
 | Message | Cause / remedy |
 |---|---|
 | `No certificate stored yet` | Run `./1_test_connection.sh` |
-| `Fingerabdruck STIMMT NICHT` (fingerprint mismatch) | Certificate renewed – or wrong server. Check, then accept again |
+| `fingerprint … DOES NOT MATCH` | Certificate renewed – or wrong server. Check, then accept again |
 | `No password` | Set `passwort` in the INI file or `QANTEON_PASSWORD` |
 | `HTTP 420` | Security policy (password expired) – or live reading not permitted (server data points) |
 | `HTTP 421` | Too many sessions – stop old MCP instances, wait for expiry |

@@ -22,7 +22,7 @@ ask FROM "From: "
 if [ -n "$FROM" ]; then
   ask TO "To (empty = now): " "now"
   echo
-  "${PY[@]}" --out "ausgabe/trend_$DPID.csv" export "$DPID" "--von=$FROM" "--bis=$TO"
+  "${PY[@]}" --out "ausgabe/trend_$DPID.csv" export "$DPID" "--from=$FROM" "--to=$TO"
 fi
 echo
 pause

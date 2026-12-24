@@ -1,32 +1,32 @@
 #!/usr/bin/env python3
 """
-plant_image_svg.py - zeichnet ein Qanteon-Anlagenbild (JSON von GET /api/plantimages/{guid}) als SVG nach.
+plant_image_svg.py - redraws a Qanteon plant image (JSON from GET /api/plantimages/{guid}) as SVG.
 
-Aufruf:
-  python3 tools/plant_image_svg.py BILD.json [--komponenten KOMP.json] [--datenpunkte DPS.json]
-                                   [--markiere G1769] [--titel TEXT] [--out BILD.svg]
+Usage:
+  python3 tools/plant_image_svg.py IMAGE.json [--components COMP.json] [--datapoints DPS.json]
+                                   [--highlight G1769] [--title TEXT] [--out IMAGE.svg]
 
-  BILD.json         Ergebnis von  qanteon.sh --out ... get /api/plantimages/<guid>
-  --komponenten     Zuordnung Bauteil-ID -> Datenpunkte (Ergebnis der Abfragen mit Filter component::<id>)
-  --datenpunkte     Datenpunktliste des Bildes (datapoints --filter plantimage::<guid>), fuer Klartexte
-  --markiere        Datenpunkt-ID, deren Bauteil hervorgehoben wird
+  IMAGE.json        result of  qanteon.sh --out ... get /api/plantimages/<guid>
+  --components      mapping component ID -> data points (result of the queries with filter component::<id>)
+  --datapoints      data point list of the image (datapoints --filter plantimage::<guid>), for plain texts
+  --highlight       data point ID whose component is highlighted
 
-Hinweis: Die Symbolgrafiken der Qanteon-Oberflaeche liefert die API nicht. Bauteile werden daher mit
-vereinfachten eigenen Symbolen gezeichnet; Lage, Kanaele, Rohre, Linien und Texte entsprechen dem Original.
-Nur Python-Standardbibliothek.
+Note: the API does not provide the symbol graphics of the Qanteon web interface. Components are therefore
+drawn with simplified symbols; position, ducts, pipes, lines and texts correspond to the original.
+Python standard library only.
 """
 import argparse
 import json
 from html import escape
 from pathlib import Path
 
-CELL = 80  # Rastergroesse der Bauteile in Pixeln
+CELL = 80  # grid size of the components in pixels
 
 DIR_ROT = {"RIGHT": 0, "DOWN": 90, "LEFT": 180, "UP": 270, None: 0}
 
 
 def col(argb, default="none"):
-    """#AARRGGBB -> (css-Farbe, Deckkraft)."""
+    """#AARRGGBB -> (CSS colour, opacity)."""
     if not argb or not isinstance(argb, str) or not argb.startswith("#"):
         return default, 1.0
     h = argb[1:]
@@ -55,7 +55,7 @@ def t(text, x, y, size=12, anchor="start", color="#000", weight="normal", extra=
 
 
 def symbol(c):
-    """Vereinfachtes Symbol eines Bauteils im 80x80-Raster, um die Zellmitte gezeichnet."""
+    """Simplified symbol of a component in the 80x80 grid, drawn around the centre of the cell."""
     typ, p = c["type"], c.get("properties", {})
     x, y = c["posX"], c["posY"]
     cx, cy = x + CELL / 2, y + CELL / 2
@@ -106,7 +106,8 @@ def symbol(c):
 
 
 def small_symbol(c):
-    """Fuehler, Waechter: kleines Symbol an posX/posY (ca. 20x20)."""
+    """Sensors, guards: small symbol at posX/posY (approx. 20x20).
+    Letters as in German plant diagrams: T temperature, F humidity, P pressure, Q CO2, W guard."""
     p = c.get("properties", {})
     x, y = c["posX"] + 10, c["posY"] + 10
     letter = {"TEMP": "T", "HUMIDITY": "F", "PRESSURE": "P", "CO2": "Q"}.get(p.get("sensor_type"), "")
@@ -131,7 +132,7 @@ def render(img, comps=None, dps=None, mark=None, title=""):
          f'<rect y="-{top}" width="{W}" height="{H + top + foot}" fill="#fff"/>',
          f'<rect width="{W}" height="{H}" fill="{bg}" fill-opacity="{bga}"/>']
 
-    # 1) Zeichenflaeche
+    # 1) Drawing area
     for c in img.get("canvas", []):
         if c["type"] == "rectangle" and c.get("width") and c.get("height"):
             o.append(f'<rect x="{c["posX"]}" y="{c["posY"]}" width="{c["width"]}" height="{c["height"]}" '
@@ -144,11 +145,11 @@ def render(img, comps=None, dps=None, mark=None, title=""):
             name = Path(c.get("path", "")).stem
             o.append(f'<rect x="{c["posX"]}" y="{c["posY"]}" width="{c["width"]}" height="{c["height"]}" '
                      f'fill="#d8d8d8" stroke="#999" stroke-dasharray="4 3"><title>{escape(c.get("path", ""))} '
-                     f'(Grafik nicht ueber die API verfuegbar)</title></rect>')
+                     f'(graphic not available via the API)</title></rect>')
             if c["width"] > 60:
                 o.append(t(name, c["posX"] + c["width"] / 2, c["posY"] + c["height"] / 2, 12, "middle", "#666"))
 
-    # 2) Verbindungen: Kanaele, Rohre, Wirkleitungen
+    # 2) Connections: ducts, pipes, signal lines
     widths = {"duct": 28, "pipe": 6, "wire": 1.5}
     for cn in img.get("connectors", []):
         w = widths.get(cn["type"], 2)
@@ -158,7 +159,7 @@ def render(img, comps=None, dps=None, mark=None, title=""):
             o.append(f'<polyline points="{pts(line)}" fill="none" stroke="{c}" stroke-opacity="{a}" '
                      f'stroke-width="{w}" stroke-linecap="square"{dash}/>')
 
-    # 3) Bauteile
+    # 3) Components
     marked = None
     for c in img.get("components", []):
         typ, p = c["type"], c.get("properties", {})
@@ -175,7 +176,7 @@ def render(img, comps=None, dps=None, mark=None, title=""):
             anchor = {"LEFT": "start", "RIGHT": "end"}.get(p.get("horizontal_alignment"), "middle")
             tx = x + {"start": 3, "end": w - 3}.get(anchor, w / 2)
             link = p.get("plantimage_link") if p.get("connection_is_plantimage") == "True" else ""
-            o.append(f'<g>{tipel if not link else "<title>Verweis auf Anlagenbild " + escape(link) + "</title>"}'
+            o.append(f'<g>{tipel if not link else "<title>Link to plant image " + escape(link) + "</title>"}'
                      f'<rect x="{x}" y="{y}" width="{w}" height="{h}" {fill_attr(p.get("fill_color"))}/>'
                      + t(p.get("text", ""), tx, y + h / 2, int(p.get("font_size") or 12), anchor,
                          col(p.get("text_color"), "#000")[0], "bold" if "BOLD" in str(p.get("font_style")) else "normal")
@@ -184,7 +185,7 @@ def render(img, comps=None, dps=None, mark=None, title=""):
             tw = p.get("text_width", 80)
             left = p.get("alignment") == "LEFT"
             bx = x - tw - 4 if left else x + 24
-            if bx < 0:                      # am linken Rand: Beschriftung rechts vom Symbol
+            if bx < 0:                      # at the left edge: label to the right of the symbol
                 bx = x + 24
             o.append(f'<g>{tipel}{small_symbol(c)}'
                      f'<rect x="{bx}" y="{y}" width="{tw}" height="20" fill="#fff" stroke="#666"/>'
@@ -209,7 +210,7 @@ def render(img, comps=None, dps=None, mark=None, title=""):
                          + "".join(t(d, ta["posX"] + tw / 2, ta["posY"] + 9 + 18 * i, 10.5, "middle", "#0b5cad")
                                    for i, d in enumerate(dpids)) + "</g>")
 
-    # 4) Markierung
+    # 4) Highlighting
     if marked:
         mx, my = marked["posX"] + 10, marked["posY"] + 10
         if marked["type"] not in SMALL_TYPES:
@@ -219,7 +220,7 @@ def render(img, comps=None, dps=None, mark=None, title=""):
         o.append(f'<circle cx="{mx}" cy="{my}" r="34" fill="none" stroke="#d1242f" stroke-width="6"/>'
                  f'<circle cx="{mx}" cy="{my}" r="46" fill="none" stroke="#d1242f" stroke-width="2" stroke-dasharray="6 5"/>')
         bw = 14 + 9.2 * len(txt)
-        below = my - 90 < 10                # zu nah am oberen Rand: Beschriftung unterhalb
+        below = my - 90 < 10                # too close to the top edge: label below
         lx = min(mx + 60, W - bw - 10)
         ly = my + 70 if below else my - 90
         y1 = my + 24 if below else my - 24
@@ -229,7 +230,7 @@ def render(img, comps=None, dps=None, mark=None, title=""):
 
     if title:
         o.append(t(title, 20, -top / 2, 32, "start", "#000", "bold"))
-    o.append(t("Nachgezeichnet aus GET /api/plantimages – Symbole vereinfacht; Mauszeiger auf Bauteil zeigt Datenpunkte",
+    o.append(t("Redrawn from GET /api/plantimages – simplified symbols; hover over a component to see its data points",
                20, H + foot / 2, 16, "start", "#444"))
     o.append("</svg>")
     return "\n".join(o), marked
@@ -237,24 +238,24 @@ def render(img, comps=None, dps=None, mark=None, title=""):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("bild")
-    ap.add_argument("--komponenten")
-    ap.add_argument("--datenpunkte")
-    ap.add_argument("--markiere")
-    ap.add_argument("--titel", default="")
+    ap.add_argument("image")
+    ap.add_argument("--components")
+    ap.add_argument("--datapoints")
+    ap.add_argument("--highlight")
+    ap.add_argument("--title", default="")
     ap.add_argument("--out")
     a = ap.parse_args()
-    img = json.loads(Path(a.bild).read_text(encoding="utf-8"))
-    comps = json.loads(Path(a.komponenten).read_text(encoding="utf-8")) if a.komponenten else {}
+    img = json.loads(Path(a.image).read_text(encoding="utf-8"))
+    comps = json.loads(Path(a.components).read_text(encoding="utf-8")) if a.components else {}
     dps = {}
-    if a.datenpunkte:
-        raw = json.loads(Path(a.datenpunkte).read_text(encoding="utf-8"))
+    if a.datapoints:
+        raw = json.loads(Path(a.datapoints).read_text(encoding="utf-8"))
         items = raw if isinstance(raw, list) else next((v for v in raw.values() if isinstance(v, list)), [])
         dps = {e["dpid"]: e for e in items if isinstance(e, dict) and "dpid" in e}
-    svg, marked = render(img, comps, dps, a.markiere, a.titel)
-    out = Path(a.out or Path(a.bild).with_suffix(".svg"))
+    svg, marked = render(img, comps, dps, a.highlight, a.title)
+    out = Path(a.out or Path(a.image).with_suffix(".svg"))
     out.write_text(svg, encoding="utf-8")
-    print(f"SVG: {out}" + (f"  (markiert: {a.markiere} = Bauteil {marked['type']} {marked['id']})" if marked else ""))
+    print(f"SVG: {out}" + (f"  (highlighted: {a.highlight} = component {marked['type']} {marked['id']})" if marked else ""))
 
 
 if __name__ == "__main__":

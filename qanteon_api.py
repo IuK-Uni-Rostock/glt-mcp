@@ -1,23 +1,27 @@
 #!/usr/bin/env python3
 """
-qanteon_api.py - Lese-Client fuer die REST-API von Qanteon-GLTs (Kieback&Peter).
+qanteon_api.py - read client for the REST API of Qanteon building management systems
+(BMS, German: GLT; Kieback&Peter).
 
-Nur Python-Standardbibliothek, laeuft mit dem beiliegenden Embedded Python auch offline.
-Der Client aendert nichts in der GLT:
-  - alle Abfragen sind GET, ausser "spec": PUT /api/datapoints OHNE dpid ist laut
-    dp.php eine reine Abfrage (get_specified_dps).
-  - Schreibende Aufrufe (PUT/POST/DELETE auf einzelne Datenpunkte, shutdown usw.)
-    bietet der Client absichtlich nicht an.
+Python standard library only. The client does not change anything in the BMS:
+  - all queries are GET, except "spec": according to dp.php, PUT /api/datapoints WITHOUT
+    a dpid is a pure query (get_specified_dps).
+  - The client deliberately does not offer writing calls (PUT/POST/DELETE on individual
+    data points, shutdown etc.).
 
-Einstellungen stehen in qanteon.ini neben diesem Skript, ein Abschnitt je GLT
-(Standard: [glt], andere mit --glt NAME). Kommandozeilen-Optionen ueberschreiben die INI.
+The settings are in qanteon.ini next to this script, one section per BMS
+(default: [glt], others with --glt NAME). Command line options override the INI file.
 
-TLS-Pruefung (eine der beiden Varianten):
-  fingerabdruck = SHA-256 des Serverzertifikats  (empfohlen, mit "zertifikat" ermitteln)
-  zertifikat    = Datei mit vertrauenswuerdigen CA-Zertifikaten
+TLS verification (one of the two):
+  fingerabdruck = SHA-256 of the server certificate  (recommended, determine it with "certificate")
+  zertifikat    = file with trusted CA certificates
 
-Passwort-Reihenfolge: INI "passwort" -> Umgebungsvariable QANTEON_PASSWORD -> Abfrage.
-Siehe README.txt und API-Documentation.md.
+Password order: INI "passwort" -> environment variable QANTEON_PASSWORD -> prompt.
+See README.txt and API-Documentation.md.
+
+German on purpose, because existing settings, exports and evaluations depend on it: the INI
+keys and the column names, fixed values and file names of the CSV files. The former German
+commands and options (zertifikat, inventar, istwert, --von, --bis, --liste ...) still work.
 """
 import argparse
 import base64
@@ -37,17 +41,19 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-VERSION = "1.4.1"
+VERSION = "1.5.0"
 BASE_DIR = Path(__file__).resolve().parent
 INI_FILE = BASE_DIR / "qanteon.ini"
 DEFAULT_SECTION = "glt"
 
-# Schonung der GLT beim Durchblaettern langer Listen
-PAGE_PAUSE_S = 0.2      # Pause zwischen zwei Seiten
-MAX_PAGES = 1000        # harte Obergrenze gegen Endlosschleifen
+# Go easy on the BMS when paging through long lists
+PAGE_PAUSE_S = 0.2      # pause between two pages
+MAX_PAGES = 1000        # hard limit against endless loops
+LIST_PAGE_SIZE = 2000   # entries per page for complete lists (100 per page takes about 6 times as long)
+CACHE_MAX_AGE_D = 7     # the search uses the stored data point list up to this age (days)
 
-# Der Befehl "get" darf nur diese Pfade abfragen. Grund: In dieser API loesen auch
-# GET-Aufrufe Aktionen aus (z. B. /api/reinitdev -> Backend-Kommando GETBACREINITDEV,
+# The command "get" may only query these paths. Reason: in this API, GET calls can also
+# trigger actions (e.g. /api/reinitdev -> backend command GETBACREINITDEV,
 # /api/bacdelobject -> GETBACNETDELOBJECT, /api/devcomcntrl, /api/timesync, /api/tcpdump ...).
 READ_ONLY_GET = [re.compile(p + r"/?") for p in (
     r"/api/server-infos",
@@ -88,19 +94,19 @@ READ_ONLY_GET = [re.compile(p + r"/?") for p in (
 
 STATUS_TEXT = {
     200: "OK",
-    201: "angelegt",
-    400: "Bad Request (Parameter oder Body falsch)",
-    401: "keine oder ungueltige Session",
-    403: "Zugang verweigert (Benutzer/Passwort falsch?)",
-    404: "nicht gefunden",
-    405: "Methode nicht erlaubt",
+    201: "created",
+    400: "Bad Request (wrong parameter or body)",
+    401: "no session or invalid session",
+    403: "access denied (wrong user name/password?)",
+    404: "not found",
+    405: "method not allowed",
     416: "Range Not Satisfiable",
-    420: "Sicherheitsrichtlinie nicht erfuellt (z. B. Passwort abgelaufen)",
-    421: "zu viele Sitzungen offen",
-    423: "Benutzer gesperrt",
-    500: "interner Fehler",
-    503: "Dienst nicht verfuegbar",
-    504: "GLT-Backend antwortet nicht",
+    420: "security policy not met (e.g. password expired)",
+    421: "too many open sessions",
+    423: "user locked",
+    500: "internal error",
+    503: "service unavailable",
+    504: "BMS backend does not respond",
 }
 
 
@@ -114,7 +120,7 @@ def ini_text():
     raw = INI_FILE.read_bytes()
     try:
         return raw.decode("utf-8-sig"), "utf-8"
-    except UnicodeDecodeError:  # Editor hat ANSI gespeichert (z. B. Umlaute im Passwort)
+    except UnicodeDecodeError:  # the editor saved the file as ANSI (e.g. umlauts in the password)
         return raw.decode("cp1252"), "cp1252"
 
 
@@ -126,12 +132,12 @@ def read_ini(section):
     cfg.read_string(text)
     if not cfg.has_section(section):
         known = ", ".join(cfg.sections()) or "-"
-        sys.exit(f"Abschnitt [{section}] fehlt in qanteon.ini (vorhanden: {known})")
+        sys.exit(f"Section [{section}] is missing in qanteon.ini (available: {known})")
     return dict(cfg[section])
 
 
 def write_ini_value(section, key, value):
-    """Setzt key = value im Abschnitt, Kommentare und Rest der Datei bleiben erhalten."""
+    """Sets key = value in the section; comments and the rest of the file are preserved."""
     text, enc = ini_text()
     nl = "\r\n" if "\r\n" in text else "\n"
     lines = text.splitlines()
@@ -139,7 +145,7 @@ def write_ini_value(section, key, value):
     start = next((i for i, l in enumerate(lines)
                   if (m := sec_re.match(l)) and m.group(1).strip().lower() == section.lower()), None)
     if start is None:
-        sys.exit(f"Abschnitt [{section}] nicht gefunden - Wert nicht gespeichert")
+        sys.exit(f"Section [{section}] not found - value not saved")
     end = next((i for i in range(start + 1, len(lines)) if sec_re.match(lines[i])), len(lines))
     key_re = re.compile(rf"^\s*{re.escape(key)}\s*[=:]", re.I)
     for i in range(start + 1, end):
@@ -173,7 +179,7 @@ def split_host(host):
 
 
 def fetch_server_cert(host, timeout):
-    """Holt das Serverzertifikat OHNE Pruefung (nur zur Anzeige / zum Vergleich)."""
+    """Fetches the server certificate WITHOUT verification (only for display/comparison)."""
     name, port = split_host(host)
     ctx = ssl.create_default_context()
     ctx.check_hostname = False
@@ -196,8 +202,8 @@ def fetch_server_cert(host, timeout):
 
 
 def build_opener(fingerprint=None, cafile=None, verify=True):
-    """urllib-Opener ohne System-Proxy, mit Fingerabdruck- oder CA-Pruefung."""
-    handlers = [urllib.request.ProxyHandler({})]  # GLT immer direkt ansprechen, nie ueber Proxy
+    """urllib opener without the system proxy, with fingerprint or CA verification."""
+    handlers = [urllib.request.ProxyHandler({})]  # always contact the BMS directly, never via a proxy
 
     if not verify:
         handlers.append(urllib.request.HTTPSHandler(context=ssl._create_unverified_context()))
@@ -205,7 +211,7 @@ def build_opener(fingerprint=None, cafile=None, verify=True):
         pin = norm_fp(fingerprint)
         ctx = ssl.create_default_context()
         ctx.check_hostname = False
-        ctx.verify_mode = ssl.CERT_NONE  # Vertrauen ergibt sich aus dem Fingerabdruck
+        ctx.verify_mode = ssl.CERT_NONE  # trust is based on the fingerprint
 
         class PinnedConnection(http.client.HTTPSConnection):
             def connect(self):
@@ -214,7 +220,7 @@ def build_opener(fingerprint=None, cafile=None, verify=True):
                 if got != pin:
                     self.sock.close()
                     raise FingerprintMismatch(
-                        f"Fingerabdruck stimmt nicht: erwartet {pretty_fp(pin)}, erhalten {pretty_fp(got)}")
+                        f"Fingerprint does not match: expected {pretty_fp(pin)}, received {pretty_fp(got)}")
 
         class PinnedHandler(urllib.request.HTTPSHandler):
             def https_open(self, req):
@@ -223,7 +229,7 @@ def build_opener(fingerprint=None, cafile=None, verify=True):
         handlers.append(PinnedHandler())
     else:
         ctx = ssl.create_default_context(cafile=cafile)
-        # Appliance-Zertifikate sind oft selbstsigniert ohne CA-Erweiterungen
+        # Appliance certificates are often self-signed without CA extensions
         if hasattr(ssl, "VERIFY_X509_STRICT"):
             ctx.verify_flags &= ~ssl.VERIFY_X509_STRICT
         if hasattr(ssl, "VERIFY_X509_PARTIAL_CHAIN"):
@@ -248,7 +254,7 @@ class Qanteon:
         if params:
             url += "?" + urllib.parse.urlencode(params)
         headers = {"Accept": "application/json"}
-        if extra_headers:          # z. B. {"x-kup-param": json} fuer EMS-Abfragen (/api/consumptions)
+        if extra_headers:          # e.g. {"x-kup-param": json} for EMS queries (/api/consumptions)
             headers.update(extra_headers)
         data = None
         if body is not None:
@@ -265,14 +271,14 @@ class Qanteon:
         except urllib.error.URLError as e:
             reason = e.reason
             if isinstance(reason, FingerprintMismatch):
-                sys.exit(f"ABBRUCH - {reason.args[0] if reason.args else reason}\n"
-                         "-> Falsche GLT, neues Zertifikat oder Angriff. Mit  ./qanteon.sh zertifikat  pruefen.")
+                sys.exit(f"ABORTED - {reason.args[0] if reason.args else reason}\n"
+                         "-> Wrong BMS, new certificate or an attack. Check with  ./qanteon.sh certificate")
             if isinstance(reason, ssl.SSLCertVerificationError):
-                sys.exit(f"TLS-Zertifikat der GLT wird nicht akzeptiert: {reason.verify_message}\n"
-                         "-> Mit  ./qanteon.sh zertifikat  den Fingerabdruck ermitteln und uebernehmen.")
-            sys.exit(f"Keine Verbindung zu {self.base}: {reason}")
+                sys.exit(f"The TLS certificate of the BMS is not accepted: {reason.verify_message}\n"
+                         "-> Determine and accept the fingerprint with  ./qanteon.sh certificate")
+            sys.exit(f"No connection to {self.base}: {reason}")
         except (socket.timeout, TimeoutError):
-            sys.exit(f"Zeitueberschreitung bei {self.base}")
+            sys.exit(f"Timeout for {self.base}")
         text = raw.decode("utf-8", "replace")
         try:
             payload = json.loads(text) if text.strip() else None
@@ -285,36 +291,36 @@ class Qanteon:
         status, p = self.request("POST", "/api/login",
                                  body={"username": b64(user), "password": b64(password)})
         if status != 201 or not isinstance(p, dict) or not p.get("token"):
-            sys.exit(f"Login fehlgeschlagen: HTTP {status} {STATUS_TEXT.get(status, '')}")
+            sys.exit(f"Login failed: HTTP {status} {STATUS_TEXT.get(status, '')}")
         self.token = p["token"]
         self.session_id = p.get("session_id")
-        log(f"# angemeldet als {user} (userid={p.get('userid')}, session_id={self.session_id})")
+        log(f"# logged in as {user} (userid={p.get('userid')}, session_id={self.session_id})")
 
     def logout(self):
         if not self.token:
             return
-        # Wie die Qanteon-Weboberflaeche (im Browser mitgeschnitten):
-        #   PUT /api/sessions/{id}   (-> session.php?sessionid={id}), Header X-KuP-Session,
-        #   Body {"is_active": false}. Ohne is_active antwortet das Backend mit 400.
+        # Like the Qanteon web interface (recorded in the browser):
+        #   PUT /api/sessions/{id}   (-> session.php?sessionid={id}), header X-KuP-Session,
+        #   body {"is_active": false}. Without is_active, the backend responds with 400.
         try:
             sid = int(self.session_id)
         except (TypeError, ValueError):
-            log("# WARNUNG: Keine Sitzungsnummer vom Login erhalten - Abmeldung nicht moeglich.")
+            log("# WARNING: no session number received at login - logout not possible.")
             self.token = None
             return
         status, _ = self.request("PUT", f"/api/sessions/{sid}", body={"is_active": False})
         if status in (200, 204):
-            log(f"# Abmeldung: HTTP {status} OK")
+            log(f"# Logout: HTTP {status} OK")
         else:
-            log(f"# WARNUNG: Abmeldung nicht bestaetigt (HTTP {status} {STATUS_TEXT.get(status, '')}).\n"
-                f"#          Sitzung {self.session_id} bleibt evtl. bis zum Zeitablauf offen.")
+            log(f"# WARNING: logout not confirmed (HTTP {status} {STATUS_TEXT.get(status, '')}).\n"
+                f"#          Session {self.session_id} may stay open until it times out.")
         self.token = None
 
 
-# --------------------------------------------------------------------------- Ausgabe
+# --------------------------------------------------------------------------- Output
 
 def items_of(payload):
-    """Liste der Eintraege aus einer Antwort holen (Liste direkt oder erste Liste in einem Objekt)."""
+    """Gets the list of entries from a response (the list itself or the first list in an object)."""
     if isinstance(payload, list):
         return payload
     if isinstance(payload, dict):
@@ -325,7 +331,7 @@ def items_of(payload):
 
 
 def paginate(q, path, base_params=None, limit=100, start=0):
-    """Blaettert eine Liste schonend durch. Gibt (eintraege, status, payload_bei_fehler) zurueck."""
+    """Pages gently through a list. Returns (entries, status, payload_on_error)."""
     import time
     params = dict(base_params or {})
     params["limit"] = limit
@@ -333,40 +339,65 @@ def paginate(q, path, base_params=None, limit=100, start=0):
     while True:
         params["offset"] = offset
         status, payload = q.request("GET", path, params)
+        if status == 204:                             # no (more) entries
+            break
         if status != 200:
             return collected, status, payload
         page = items_of(payload)
         if isinstance(payload, dict) and isinstance(payload.get("total_count"), int):
             total = payload["total_count"]
-        if not page:                                  # Ende der Liste
+        if not page:                                  # end of the list
             break
         first = json.dumps(page[0], sort_keys=True)
-        if first == last_first:                       # Server ignoriert offset -> nicht endlos fragen
+        if first == last_first:                       # server ignores offset -> do not ask forever
             if pages == 1 and last_len < limit:
-                log("# Hinweis: GLT liefert die Liste ohne Seiten - vollstaendig in einem Abruf")
+                log("# Note: the BMS returns the list without pages - complete in one call")
             else:
-                log(f"# WARNUNG: {path} ignoriert 'offset' - Liste ist UNVOLLSTAENDIG "
-                    f"({len(collected)} Eintraege abgerufen)")
+                log(f"# WARNING: {path} ignores 'offset' - the list is INCOMPLETE "
+                    f"({len(collected)} entries retrieved)")
             break
         last_len = len(page)
         last_first = first
         collected.extend(page)
         pages += 1
-        log(f"# {path} offset {offset}: {len(page)} Eintraege")
+        log(f"# {path} offset {offset}: {len(page)} entries")
         if pages >= MAX_PAGES:
-            log(f"# WARNUNG: Obergrenze von {MAX_PAGES} Seiten erreicht - Liste evtl. unvollstaendig")
+            log(f"# WARNING: limit of {MAX_PAGES} pages reached - the list may be incomplete")
             break
-        offset += len(page)                           # funktioniert auch, wenn die GLT limit kappt
+        offset += len(page)                           # also works if the BMS caps the limit
         time.sleep(PAGE_PAUSE_S)
     if total is not None:
         if len(collected) + start >= total:
-            log(f"# {path}: vollstaendig ({len(collected)} von total_count {total})")
+            log(f"# {path}: complete ({len(collected)} of total_count {total})")
         else:
-            log(f"# WARNUNG: {path}: nur {len(collected)} von total_count {total} abgerufen")
+            log(f"# WARNING: {path}: only {len(collected)} of total_count {total} retrieved")
     return collected, 200, None
 
 
-# BACnet-Objekttypen (ASHRAE 135) fuer die Klartextspalte im Inventar
+def datapoint_list(q, section, page_size, reload=False):
+    """Complete data point list for the search, stored in ausgabe/datapoints_cache_<section>.json.
+    It is fetched from the BMS if it is missing, older than CACHE_MAX_AGE_D days or on reload.
+    Returns (entries, status, payload_on_error)."""
+    import time
+    path = BASE_DIR / "ausgabe" / f"datapoints_cache_{section}.json"
+    if not reload and path.exists() and time.time() - path.stat().st_mtime < CACHE_MAX_AGE_D * 86400:
+        try:
+            entries = json.loads(path.read_text(encoding="utf-8"))
+            log(f"# data point list as of {fmt_local(path.stat().st_mtime * 1000)} (fetch again with --reload)")
+            return entries, 200, None
+        except (OSError, ValueError):
+            pass                                      # unreadable -> fetch again
+    log("# fetching the complete data point list - this can take several minutes")
+    entries, status, payload = paginate(q, "/api/datapoints", None, page_size)
+    if status == 200 and entries:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(entries, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(path)
+    return entries, status, payload
+
+
+# BACnet object types (ASHRAE 135) for the plain text column in the inventory
 BACNET_OBJECT_TYPES = {
     0: "AI", 1: "AO", 2: "AV", 3: "BI", 4: "BO", 5: "BV", 6: "Calendar", 7: "Command",
     8: "Device", 9: "EventEnrollment", 10: "File", 11: "Group", 12: "Loop", 13: "MI",
@@ -386,12 +417,12 @@ PREFERRED_COLUMNS = [
     "bacnet_addr_detail.property_id",
 ]
 
-LOG_END_UNLIMITED = 4294967295   # 0xFFFFFFFF = Aufzeichnung ohne Ende
+LOG_END_UNLIMITED = 4294967295   # 0xFFFFFFFF = recording without an end
 
 
 def trend_info(dp):
-    """Lesbare Trendangaben aus dem Feld 'trending' eines Datenpunkts (with_trend=true).
-    log_start/log_end sind Unix-Sekunden; 4294967295 = unbegrenzt; 0 = nicht gesetzt."""
+    """Readable trend information from the field 'trending' of a data point (with_trend=true).
+    log_start/log_end are Unix seconds; 4294967295 = unlimited; 0 = not set."""
     tr = dp.get("trending") if isinstance(dp, dict) else None
     if not isinstance(tr, dict):
         return {"trend_vorhanden": "nein", "trend_art": "", "trend_aufzeichnung_ab": "",
@@ -409,15 +440,15 @@ def trend_info(dp):
             return "unbegrenzt"
         return dt.datetime.fromtimestamp(v).strftime("%d.%m.%Y %H:%M")
 
-    ab = ts(tr.get("log_start"))
-    bis = ts(tr.get("log_end"), end=True)
-    if not ab and not tr.get("is_external"):
-        ab = "kein Zeitfenster"       # beobachtet: zeichnet trotzdem durchgehend auf (z. B. G13493)
+    start = ts(tr.get("log_start"))
+    end = ts(tr.get("log_end"), end=True)
+    if not start and not tr.get("is_external"):
+        start = "kein Zeitfenster"    # no time window; observed: still records continuously (e.g. G13493)
     return {
         "trend_vorhanden": "ja",
         "trend_art": "extern (BACnet-TrendLog im Geraet)" if tr.get("is_external") else "GLT-Trend",
-        "trend_aufzeichnung_ab": ab,
-        "trend_aufzeichnung_bis": bis,
+        "trend_aufzeichnung_ab": start,
+        "trend_aufzeichnung_bis": end,
     }
 
 
@@ -439,7 +470,7 @@ def flatten(d, prefix=""):
 
 
 def write_csv(rows, path):
-    """CSV fuer deutsches Excel: Semikolon, UTF-8 mit BOM, Spalten bevorzugt sortiert."""
+    """CSV for German Excel: semicolon, UTF-8 with BOM, preferred columns first."""
     import csv
     flat = []
     for r in rows:
@@ -447,7 +478,7 @@ def write_csv(rows, path):
         ot = f.get("bacnet_addr_detail.object_type")
         if ot not in (None, ""):
             try:
-                f["bacnet_objekttyp"] = BACNET_OBJECT_TYPES.get(int(ot), f"Typ {ot}")
+                f["bacnet_objekttyp"] = BACNET_OBJECT_TYPES.get(int(ot), f"Type {ot}")
             except (TypeError, ValueError):
                 pass
         flat.append(f)
@@ -464,19 +495,19 @@ def write_csv(rows, path):
     return path, len(flat), len(cols)
 
 
-# --------------------------------------------------------------------------- Zeit und Trendexport
+# --------------------------------------------------------------------------- Time and trend export
 
 DPID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:\-]*")
 
 
 def parse_time(s, end=False):
-    """Zeitangabe -> Unix-Millisekunden (Ortszeit des Rechners).
-    Erlaubt: 01.11.2026 | 01.11.2026 06:00[:00] | 2026-11-01[ 06:00[:00]] | jetzt | -7d / -12h / -30m
-    | Unix-Sekunden | Unix-Millisekunden. Bei end=True und reinem Datum: Ende des Tages (inklusive)."""
+    """Time specification -> Unix milliseconds (local time of the computer).
+    Allowed: 01.11.2026 | 01.11.2026 06:00[:00] | 2026-11-01[ 06:00[:00]] | now | jetzt | -7d / -12h / -30m
+    | Unix seconds | Unix milliseconds. With end=True and a date only: end of that day (inclusive)."""
     import datetime as dt
     s = (s or "").strip()
     if not s:
-        raise ValueError("leere Zeitangabe")
+        raise ValueError("empty time specification")
     now = dt.datetime.now()
     if s.lower() in ("jetzt", "now"):
         return int(now.timestamp() * 1000)
@@ -496,10 +527,10 @@ def parse_time(s, end=False):
         except ValueError:
             continue
         if date_only and end:
-            t = t + dt.timedelta(days=1)      # "bis 30.11.2026" schliesst den 30.11. ganz ein
+            t = t + dt.timedelta(days=1)      # "to 30.11.2026" includes the whole of 30 November
             return int(t.timestamp() * 1000) - 1
         return int(t.timestamp() * 1000)
-    raise ValueError(f"Zeitangabe nicht erkannt: {s!r} (z. B. 01.11.2026 oder 01.11.2026 06:00)")
+    raise ValueError(f"Time specification not recognised: {s!r} (e.g. 01.11.2026 or 01.11.2026 06:00)")
 
 
 def fmt_local(ms):
@@ -513,7 +544,7 @@ def fmt_utc(ms):
 
 
 def num_de(x):
-    """Zahl fuer deutsches Excel (Dezimalkomma), ohne unnoetige Nachkommastellen."""
+    """Number for German Excel (decimal comma), without unnecessary decimal places."""
     if x is None or x == "":
         return ""
     try:
@@ -534,12 +565,12 @@ MIN_TABLE_LIMIT = 50
 
 
 def fetch_trend_table(q, dpid, t_from, t_to, state):
-    """Alle Trendwerte im Zeitraum, abschnittsweise.
-    - Die GLT antwortet bei zu grossem 'limit' mit HTTP 204 statt die Menge zu kuerzen (beobachtet
-      bei 5000). Deshalb wird das limit bei 204 halbiert, bis Daten kommen; der funktionierende
-      Wert wird in state['limit'] gemerkt (gilt fuer alle weiteren Abfragen/Datenpunkte).
-    - 204 bei bereits bewaehrtem limit = keine (weiteren) Werte im Zeitraum.
-    - Funktioniert bei auf- und absteigender Sortierung."""
+    """All trend values in the period, section by section.
+    - If 'limit' is too large, the BMS responds with HTTP 204 instead of returning fewer values
+      (observed at 5000). Therefore the limit is halved on 204 until data arrives; the working
+      value is remembered in state['limit'] (applies to all further queries/data points).
+    - 204 with a limit that has already worked = no (more) values in the period.
+    - Works with ascending and descending order."""
     import time
     path = "/api/trendvalues/" + urllib.parse.quote(dpid, safe="")
     lo, hi = t_from, t_to
@@ -547,19 +578,19 @@ def fetch_trend_table(q, dpid, t_from, t_to, state):
     while lo < hi:
         status, payload = q.request("GET", path, {"mode": "table", "from": lo, "to": hi, "limit": state["limit"]})
         if status == 204:
-            if not state.get("bewaehrt") and state["limit"] > MIN_TABLE_LIMIT:
+            if not state.get("proven") and state["limit"] > MIN_TABLE_LIMIT:
                 state["limit"] = max(MIN_TABLE_LIMIT, state["limit"] // 2)
-                log(f"# GLT liefert bei dieser Abfragegroesse nichts (HTTP 204) - versuche limit={state['limit']}")
+                log(f"# the BMS returns nothing for this query size (HTTP 204) - trying limit={state['limit']}")
                 time.sleep(PAGE_PAUSE_S)
                 continue
-            break                                        # keine (weiteren) Werte im Zeitraum
+            break                                        # no (more) values in the period
         if status != 200:
             return out, typ, status
         page, ptyp = trend_entries(payload)
         typ = typ or ptyp
-        if page and not state.get("bewaehrt"):
-            state["bewaehrt"] = True
-            log(f"# Abfragegroesse limit={state['limit']} funktioniert")
+        if page and not state.get("proven"):
+            state["proven"] = True
+            log(f"# query size limit={state['limit']} works")
         ts = []
         new = 0
         for e in page:
@@ -575,26 +606,26 @@ def fetch_trend_table(q, dpid, t_from, t_to, state):
             new += 1
         pages += 1
         if page and new == 0 and ts:
-            # Diagnose fuer unerwartete Antworten (z. B. Zeitstempel in anderem Format)
+            # Diagnosis for unexpected responses (e.g. time stamps in a different format)
             if not out:
-                log(f"# Hinweis {dpid}: {len(page)} Werte erhalten, aber keiner im Zeitraum "
-                    f"(erster t={ts[0]}, Zeitraum {t_from}..{t_to})")
-        if not ts or new == 0 or pages >= MAX_PAGES:     # fertig oder keine neuen Werte mehr
+                log(f"# Note {dpid}: {len(page)} values received, but none in the period "
+                    f"(first t={ts[0]}, period {t_from}..{t_to})")
+        if not ts or new == 0 or pages >= MAX_PAGES:     # finished or no new values
             if pages >= MAX_PAGES:
-                log(f"# WARNUNG: {dpid}: Obergrenze von {MAX_PAGES} Abschnitten erreicht")
+                log(f"# WARNING: {dpid}: limit of {MAX_PAGES} sections reached")
             break
         if ts[0] <= ts[-1]:
-            lo = max(ts) + 1                             # aufsteigend: weiter nach hinten
+            lo = max(ts) + 1                             # ascending: continue towards the end
         else:
-            hi = min(ts) - 1                             # absteigend: weiter nach vorne
+            hi = min(ts) - 1                             # descending: continue towards the start
         time.sleep(PAGE_PAUSE_S)
     out.sort(key=lambda e: int(e["t"]))
     return out, typ, 200
 
 
 def read_dp_list(path):
-    """dpids aus Textdatei (eine je Zeile, # = Kommentar) oder CSV mit Spalte dpid
-    (z. B. gefilterte Inventar-CSV, auch aus Excel gespeichert)."""
+    """dpids from a text file (one per line, # = comment) or a CSV with a dpid column
+    (e.g. a filtered inventory CSV, also saved from Excel; a single column is sufficient)."""
     import csv
     import io
     raw = Path(path).read_bytes()
@@ -602,8 +633,9 @@ def read_dp_list(path):
         text = raw.decode("utf-8-sig")
     except UnicodeDecodeError:
         text = raw.decode("cp1252")
-    lines = [l for l in text.splitlines() if l.strip()]
-    if lines and "dpid" in lines[0].lower() and any(c in lines[0] for c in ";,\t"):
+    lines = [l for l in text.splitlines() if l.strip() and not l.lstrip().startswith(("#", ";"))]
+    header = [c.strip().strip('"').lower() for c in re.split(r"[;,\t]", lines[0])] if lines else []
+    if "dpid" in header:
         delim = max(";,\t", key=lines[0].count)
         rows = list(csv.DictReader(io.StringIO("\n".join(lines)), delimiter=delim))
         key = next(k for k in rows[0].keys() if k and k.strip().lower() == "dpid") if rows else None
@@ -615,10 +647,7 @@ def read_dp_list(path):
         return result
     result = []
     for l in lines:
-        l = l.strip()
-        if l.startswith("#") or l.startswith(";"):
-            continue
-        result.append((re.split(r"[\s;,]+", l)[0], {}))
+        result.append((re.split(r"[\s;,]+", l.strip())[0], {}))
     return result
 
 
@@ -640,8 +669,8 @@ def output(payload, out=None):
             path = BASE_DIR / path
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
-        log(f"# gespeichert in {path}")
-        preview = text if len(text) <= 3000 else text[:3000] + "\n... (gekuerzt, vollstaendig in der Datei)"
+        log(f"# saved in {path}")
+        preview = text if len(text) <= 3000 else text[:3000] + "\n... (shortened, complete in the file)"
         print(preview)
     else:
         print(text)
@@ -652,33 +681,33 @@ def show(status, payload, out=None):
     output(payload, out)
 
 
-# --------------------------------------------------------------------------- Zertifikat-Befehl
+# --------------------------------------------------------------------------- Certificate command
 
-def cmd_zertifikat(a, section, configured_fp, cafile):
+def cmd_certificate(a, section, configured_fp, cafile):
     try:
         fp, info = fetch_server_cert(a.host, a.timeout)
     except OSError as e:
-        sys.exit(f"Keine Verbindung zu {a.host}: {e}")
+        sys.exit(f"No connection to {a.host}: {e}")
     fmt = lambda rdns: ", ".join(f"{k}={v}" for rdn in rdns for k, v in rdn)
-    print(f"GLT              : {a.host}   (Abschnitt [{section}] in qanteon.ini)")
-    print(f"Ausgestellt fuer : {fmt(info.get('subject', ()))}")
-    print(f"Aussteller       : {fmt(info.get('issuer', ()))}")
-    print(f"Alternativnamen  : {', '.join(v for _, v in info.get('subjectAltName', ())) or '-'}")
-    print(f"Gueltig bis      : {info.get('notAfter', '?')}")
+    print(f"BMS              : {a.host}   (section [{section}] in qanteon.ini)")
+    print(f"Issued to        : {fmt(info.get('subject', ()))}")
+    print(f"Issuer           : {fmt(info.get('issuer', ()))}")
+    print(f"Alternative names: {', '.join(v for _, v in info.get('subjectAltName', ())) or '-'}")
+    print(f"Valid until      : {info.get('notAfter', '?')}")
     print(f"SHA-256          : {pretty_fp(fp)}")
     print()
 
     if configured_fp:
         if norm_fp(configured_fp) == fp:
-            print("Fingerabdruck in qanteon.ini: STIMMT UEBEREIN - Verbindung ist vertrauenswuerdig.")
+            print("Fingerprint in qanteon.ini: MATCHES - the connection is trustworthy.")
             return
-        print("!!! Fingerabdruck in qanteon.ini STIMMT NICHT UEBEREIN !!!")
-        print(f"    eingetragen: {pretty_fp(configured_fp)}")
-        print("    Moegliche Gruende: andere GLT unter dieser Adresse, Zertifikat erneuert - oder ein Angriff.")
-        if not a.uebernehmen:
-            print("    Nur wenn sicher ist, dass das neue Zertifikat korrekt ist:  ./qanteon.sh zertifikat --uebernehmen")
+        print("!!! The fingerprint in qanteon.ini DOES NOT MATCH !!!")
+        print(f"    entered: {pretty_fp(configured_fp)}")
+        print("    Possible reasons: a different BMS at this address, a renewed certificate - or an attack.")
+        if not a.accept:
+            print("    Only if you are sure that the new certificate is correct:  ./qanteon.sh certificate --accept")
             sys.exit(2)
-    elif cafile and not a.uebernehmen:
+    elif cafile and not a.accept:
         name, port = split_host(a.host)
         ctx = ssl.create_default_context(cafile=cafile)
         if hasattr(ssl, "VERIFY_X509_STRICT"):
@@ -689,31 +718,33 @@ def cmd_zertifikat(a, section, configured_fp, cafile):
             with socket.create_connection((name, port), timeout=a.timeout) as s:
                 with ctx.wrap_socket(s, server_hostname=name):
                     pass
-            print(f"Pruefung gegen Zertifikatsdatei {cafile}: OK")
+            print(f"Verification against certificate file {cafile}: OK")
             return
         except ssl.SSLError as e:
-            print(f"Pruefung gegen Zertifikatsdatei {cafile}: FEHLGESCHLAGEN ({e.reason or e})")
-            print("-> Einfacher: Fingerabdruck verwenden (siehe unten).")
+            print(f"Verification against certificate file {cafile}: FAILED ({e.reason or e})")
+            print("-> Easier: use the fingerprint (see below).")
             print()
 
-    print("Fingerabdruck vergleichen: Per PuTTY auf der GLT anmelden und dort ausfuehren:")
+    print("Compare the fingerprint: log in to the BMS via SSH and run there:")
     print("  openssl s_client -connect 127.0.0.1:443 </dev/null 2>/dev/null | openssl x509 -noout -fingerprint -sha256")
-    print("Die Ausgabe muss mit dem SHA-256-Wert oben uebereinstimmen.")
+    print("The output must match the SHA-256 value above.")
     print()
-    if a.uebernehmen:
+    if a.accept:
         ok = True
     elif sys.stdin.isatty():
-        ok = input("Stimmt der Wert ueberein? Dann in qanteon.ini uebernehmen (j/n): ").strip().lower() in ("j", "ja", "y", "yes")
+        ok = input("Does the value match? Then store it in qanteon.ini (y/n): ").strip().lower() in ("y", "yes", "j", "ja")
     else:
         ok = False
     if ok:
         write_ini_value(section, "fingerabdruck", pretty_fp(fp))
-        print(f"-> Fingerabdruck in qanteon.ini, Abschnitt [{section}], gespeichert.")
+        print(f"-> Fingerprint stored in qanteon.ini, section [{section}].")
     else:
-        print("-> Nicht gespeichert.")
+        print("-> Not stored.")
 
 
 # --------------------------------------------------------------------------- main
+# former German command names, still accepted
+COMMAND_ALIASES = {"zertifikat": "certificate", "inventar": "inventory", "istwert": "live-values"}
 
 def main():
     for stream in (sys.stdout, sys.stderr):
@@ -728,78 +759,87 @@ def main():
     ini = read_ini(section)
 
     ap = argparse.ArgumentParser(
-        description=f"Lese-Client fuer die Qanteon-GLT-REST-API (v{VERSION}). "
-                    "Standardwerte kommen aus qanteon.ini.")
+        description=f"Read client for the Qanteon BMS REST API (v{VERSION}). "
+                    "Default values come from qanteon.ini.")
     ap.add_argument("--glt", default=DEFAULT_SECTION,
-                    help="Abschnitt in qanteon.ini (Standard: glt), z. B. --glt testanlage")
-    ap.add_argument("--host", default=ini.get("host"), help="IP oder Name der GLT (optional :port)")
-    ap.add_argument("-u", "--user", default=ini.get("benutzer"), help="GLT-Benutzername")
+                    help="section in qanteon.ini (default: glt), e.g. --glt testplant")
+    ap.add_argument("--host", default=ini.get("host"), help="IP or name of the BMS (optional :port)")
+    ap.add_argument("-u", "--user", default=ini.get("benutzer"), help="BMS user name")
     ap.add_argument("--fingerprint", default=ini.get("fingerabdruck"),
-                    help="SHA-256-Fingerabdruck des Serverzertifikats")
+                    help="SHA-256 fingerprint of the server certificate")
     ap.add_argument("--cafile", default=ini.get("zertifikat"),
-                    help="alternativ: Datei mit CA-Zertifikaten (Pfad relativ zum Paket)")
-    ap.add_argument("--insecure", action="store_true", help="TLS-Pruefung abschalten (nur zum Testen)")
+                    help="alternatively: file with CA certificates (path relative to the project folder)")
+    ap.add_argument("--insecure", action="store_true", help="switch off TLS verification (only for tests)")
     ap.add_argument("--timeout", type=int, default=int(ini.get("timeout") or 60))
-    ap.add_argument("--out", help="Ergebnis zusaetzlich als JSON-Datei speichern (z. B. ausgabe\\x.json)")
+    ap.add_argument("--out", help="also save the result as a file (e.g. ausgabe/x.json)")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    p = sub.add_parser("zertifikat", help="Serverzertifikat anzeigen, Fingerabdruck pruefen/uebernehmen")
-    p.add_argument("--uebernehmen", action="store_true",
-                   help="Fingerabdruck ohne Rueckfrage in qanteon.ini speichern")
-    sub.add_parser("info", help="Serverinfo (/api/server-infos) - guter Verbindungstest")
-    sub.add_parser("sessions", help="aktive Sitzungen")
+    p = sub.add_parser("certificate", aliases=["zertifikat"],
+                       help="show the server certificate, check/accept the fingerprint")
+    p.add_argument("--accept", "--uebernehmen", action="store_true",
+                   help="store the fingerprint in qanteon.ini without asking")
+    sub.add_parser("info", help="server info (/api/server-infos) - a good connection test")
+    sub.add_parser("sessions", help="active sessions")
 
-    p = sub.add_parser("datapoints", help="Datenpunktliste")
-    p.add_argument("--limit", type=int, default=100)
+    p = sub.add_parser("datapoints", help="data point list")
+    p.add_argument("--limit", type=int,
+                   help=f"entries per page (default 100, for --all and --search {LIST_PAGE_SIZE})")
     p.add_argument("--offset", type=int, default=0)
     p.add_argument("--with-trend", action="store_true")
-    p.add_argument("--all", action="store_true", help="alle Seiten abrufen")
-    p.add_argument("--search", help="Suchtext (clientseitig, Gross-/Kleinschreibung egal); ruft alle Seiten ab")
-    p.add_argument("--filter", help='serverseitiger Filter der GLT, z. B. plantimage::<guid> oder component::<id>')
+    p.add_argument("--all", action="store_true", help="retrieve all pages")
+    p.add_argument("--search", help="search text (case-insensitive, all fields); uses the stored data point list, "
+                                    f"which is fetched again after {CACHE_MAX_AGE_D} days")
+    p.add_argument("--reload", action="store_true", help="with --search: fetch the data point list again")
+    p.add_argument("--filter", help='server-side filter of the BMS, e.g. plantimage::<guid> or component::<id>')
 
-    p = sub.add_parser("inventar", help="alle Datenpunkte und Trendlogs als CSV (fuer Excel) in den Ordner ausgabe")
-    p.add_argument("--limit", type=int, default=200, help="Eintraege pro Seite (Standard 200)")
+    p = sub.add_parser("inventory", aliases=["inventar"],
+                       help="all data points and trend logs as CSV (for Excel) in the folder ausgabe")
+    p.add_argument("--limit", type=int, default=LIST_PAGE_SIZE,
+                   help=f"entries per page (default {LIST_PAGE_SIZE})")
 
-    p = sub.add_parser("istwert", help="aktuelle Werte live aus den BACnet-Geraeten lesen (ueber /api/bacprops)")
-    p.add_argument("dpids", nargs="*", help="Datenpunkt-IDs, z. B. G15585 G22830")
-    p.add_argument("--liste", help="Datei mit dpids (eine je Zeile) oder CSV mit Spalte dpid")
-    p.add_argument("--alle-eigenschaften", action="store_true",
-                   help="alle BACnet-Eigenschaften ausgeben statt nur Wert/Status")
-    p.add_argument("--max", type=int, default=200, help="Obergrenze Datenpunkte je Lauf (Standard 200)")
+    p = sub.add_parser("live-values", aliases=["istwert"],
+                       help="read current values live from the BACnet devices (via /api/bacprops)")
+    p.add_argument("dpids", nargs="*", help="data point IDs, e.g. G15585 G22830")
+    p.add_argument("--list", "--liste", help="file with dpids (one per line) or CSV with a dpid column")
+    p.add_argument("--all-properties", "--alle-eigenschaften", action="store_true",
+                   help="output all BACnet properties instead of only value/status")
+    p.add_argument("--max", type=int, default=200, help="maximum number of data points per run (default 200)")
 
-    p = sub.add_parser("dp", help="einzelner Datenpunkt")
-    p.add_argument("dpid", help="Datenpunkt-ID, beginnt mit G")
+    p = sub.add_parser("dp", help="single data point")
+    p.add_argument("dpid", help="data point ID, starts with G")
     p.add_argument("--with-trend", action="store_true")
     p.add_argument("--with-event", action="store_true")
 
-    p = sub.add_parser("trend", help="Trendwerte eines Datenpunkts")
+    p = sub.add_parser("trend", help="trend values of one data point")
     p.add_argument("dpid")
     p.add_argument("--mode", choices=["bounds", "table", "chart", "carpetplot"], default="bounds")
-    p.add_argument("--from", dest="from_", help="Beginn, z. B. 01.11.2026 oder 01.11.2026 06:00")
-    p.add_argument("--to", help="Ende, z. B. 30.11.2026 (reines Datum = ganzer Tag)")
+    p.add_argument("--from", dest="from_", help="start, e.g. 01.11.2026 or 01.11.2026 06:00")
+    p.add_argument("--to", help="end, e.g. 30.11.2026 (date only = whole day)")
     p.add_argument("--limit")
     p.add_argument("--res")
     p.add_argument("--interval")
     p.add_argument("--tlm-index")
 
-    p = sub.add_parser("export", help="Trendwerte eines oder mehrerer Datenpunkte als CSV exportieren")
-    p.add_argument("dpids", nargs="*", help="Datenpunkt-IDs, z. B. G22830 G22831")
-    p.add_argument("--liste", help="Datei mit dpids (eine je Zeile) oder CSV mit Spalte dpid (z. B. Inventar)")
-    p.add_argument("--von", required=True, help="Beginn, z. B. 01.11.2026 | 01.11.2026 06:00 | relativ: --von=-30d")
-    p.add_argument("--bis", default="jetzt", help="Ende, z. B. 30.11.2026 (ganzer Tag) | jetzt (Standard)")
-    p.add_argument("--limit", type=int, default=1000, help="Start-Abfragegroesse; wird bei HTTP 204 automatisch verkleinert")
+    p = sub.add_parser("export", help="export trend values of one or more data points as CSV")
+    p.add_argument("dpids", nargs="*", help="data point IDs, e.g. G22830 G22831")
+    p.add_argument("--list", "--liste", help="file with dpids (one per line) or CSV with a dpid column (e.g. inventory)")
+    p.add_argument("--from", "--von", dest="from_", required=True,
+                   help="start, e.g. 01.11.2026 | 01.11.2026 06:00 | relative: --from=-30d")
+    p.add_argument("--to", "--bis", default="now", help="end, e.g. 30.11.2026 (whole day) | now (default)")
+    p.add_argument("--limit", type=int, default=1000, help="initial query size; reduced automatically on HTTP 204")
 
-    p = sub.add_parser("spec", help="mehrere Datenpunkte per PUT /api/datapoints abfragen (nur lesend)")
-    p.add_argument("body", help="JSON-Body, z. B. [{\"dpid\": \"G0000123\"}] oder @datei.json")
+    p = sub.add_parser("spec", help="query several data points via PUT /api/datapoints (read-only)")
+    p.add_argument("body", help="JSON body, e.g. [{\"dpid\": \"G0000123\"}] or @file.json")
 
-    p = sub.add_parser("get", help="beliebigen GET-Pfad abfragen")
-    p.add_argument("path", help="z. B. /api/trendlogs")
-    p.add_argument("--param", action="append", default=[], help="key=value, mehrfach moeglich")
+    p = sub.add_parser("get", help="query any permitted GET path")
+    p.add_argument("path", help="e.g. /api/trendlogs")
+    p.add_argument("--param", action="append", default=[], help="key=value, can be repeated")
 
     a = ap.parse_args()
+    a.cmd = COMMAND_ALIASES.get(a.cmd, a.cmd)
 
     if not a.host:
-        ap.error(f"Host fehlt: in qanteon.ini, Abschnitt [{section}], bei 'host' eintragen oder --host angeben")
+        ap.error(f"Host missing: enter it in qanteon.ini, section [{section}], under 'host' or use --host")
 
     cafile = None
     if a.cafile:
@@ -807,39 +847,39 @@ def main():
         if not cafile.is_absolute():
             cafile = BASE_DIR / cafile
         if not cafile.exists():
-            sys.exit(f"Zertifikatsdatei nicht gefunden: {cafile}")
+            sys.exit(f"Certificate file not found: {cafile}")
         cafile = str(cafile)
 
-    if a.cmd == "zertifikat":
-        cmd_zertifikat(a, section, a.fingerprint, cafile)
+    if a.cmd == "certificate":
+        cmd_certificate(a, section, a.fingerprint, cafile)
         return
 
     if not a.user:
-        ap.error(f"Benutzer fehlt: in qanteon.ini, Abschnitt [{section}], bei 'benutzer' eintragen oder -u angeben")
+        ap.error(f"User missing: enter it in qanteon.ini, section [{section}], under 'benutzer' or use -u")
 
     verify = not a.insecure and (ini.get("tls_pruefung") or "ja").strip().lower() not in ("nein", "no", "0", "false")
     if not verify:
-        log("# WARNUNG: TLS-Pruefung ist abgeschaltet")
+        log("# WARNING: TLS verification is switched off")
     elif not a.fingerprint and not cafile:
-        sys.exit("Noch kein Zertifikat hinterlegt. Bitte zuerst  1_test_connection.sh  ausfuehren\n"
-                 "(oder  ./qanteon.sh zertifikat ) und den Fingerabdruck uebernehmen.")
+        sys.exit("No certificate stored yet. Please run  ./1_test_connection.sh  first\n"
+                 "(or  ./qanteon.sh certificate ) and accept the fingerprint.")
 
     opener = build_opener(fingerprint=a.fingerprint, cafile=cafile, verify=verify)
     q = Qanteon(a.host, opener, timeout=a.timeout)
 
-    # Alle Eingaben pruefen, BEVOR eine Sitzung an der GLT geoeffnet wird
+    # Check all input BEFORE a session is opened on the BMS
     get_path = None
     if a.cmd == "get":
         if "?" in a.path:
-            sys.exit("Parameter bitte mit --param key=value angeben, nicht mit ? im Pfad.")
+            sys.exit("Please specify parameters with --param key=value, not with ? in the path.")
         get_path = "/" + a.path.lstrip("/")
         if ".." in get_path or "%" in get_path or "\\" in get_path or \
                 not any(r.fullmatch(get_path) for r in READ_ONLY_GET):
-            sys.exit(f"Abgelehnt: {get_path} steht nicht auf der Liste der reinen Lesefunktionen.\n"
-                     "In dieser API loesen auch GET-Aufrufe Aktionen aus (z. B. Geraeteneustart).\n"
-                     "Erlaubte Pfade: siehe READ_ONLY_GET in qanteon_api.py und API-Documentation.md.")
+            sys.exit(f"Rejected: {get_path} is not on the list of pure read functions.\n"
+                     "In this API, GET calls can also trigger actions (e.g. restarting a device).\n"
+                     "Permitted paths: see READ_ONLY_GET in qanteon_api.py and API-Documentation.md.")
         if any("=" not in kv for kv in a.param):
-            sys.exit("--param bitte als key=value angeben")
+            sys.exit("Please specify --param as key=value")
     spec_body = None
     if a.cmd == "spec":
         raw = a.body
@@ -848,11 +888,11 @@ def main():
         try:
             spec_body = json.loads(raw)
         except json.JSONDecodeError as e:
-            sys.exit(f"spec: ungueltiges JSON ({e})")
+            sys.exit(f"spec: invalid JSON ({e})")
 
-    # Datenpunkt-IDs landen im URL-Pfad -> nur harmlose Zeichen zulassen (kein .., /, ? usw.)
+    # Data point IDs become part of the URL path -> only allow harmless characters (no .., /, ? etc.)
     if a.cmd in ("dp", "trend") and (not DPID_RE.fullmatch(a.dpid) or ".." in a.dpid):
-        sys.exit(f"Ungueltige Datenpunkt-ID: {a.dpid!r} (erwartet z. B. G0000123)")
+        sys.exit(f"Invalid data point ID: {a.dpid!r} (expected e.g. G0000123)")
 
     trend_from = trend_to = None
     if a.cmd == "trend":
@@ -865,36 +905,36 @@ def main():
     export_dps, export_range = [], None
     if a.cmd == "export":
         try:
-            export_range = (parse_time(a.von), parse_time(a.bis, end=True))
+            export_range = (parse_time(a.from_), parse_time(a.to, end=True))
         except ValueError as e:
             sys.exit(str(e))
         if export_range[0] >= export_range[1]:
-            sys.exit("--bis muss nach --von liegen")
-    if a.cmd in ("export", "istwert"):
+            sys.exit("--to must be after --from")
+    if a.cmd in ("export", "live-values"):
         export_dps = [(d, {}) for d in a.dpids]
-        if a.liste:
-            lp = Path(a.liste)
+        if a.list:
+            lp = Path(a.list)
             if not lp.is_absolute():
                 lp = Path.cwd() / lp if (Path.cwd() / lp).exists() else BASE_DIR / lp
             if not lp.exists():
-                sys.exit(f"Liste nicht gefunden: {lp}")
+                sys.exit(f"List not found: {lp}")
             export_dps += read_dp_list(lp)
         bad = [d for d, _ in export_dps if not DPID_RE.fullmatch(d) or ".." in d]
         if bad:
-            sys.exit(f"Ungueltige Datenpunkt-ID(s) in der Liste: {', '.join(bad[:10])}")
+            sys.exit(f"Invalid data point ID(s) in the list: {', '.join(bad[:10])}")
         uniq = {}
         for d, meta in export_dps:
             uniq.setdefault(d, meta)
         export_dps = list(uniq.items())
         if not export_dps:
-            print("Keine Datenpunkte angegeben. dpids als Parameter oder mit --liste <datei> angeben.")
+            print("No data points specified. Give dpids as parameters or use --list <file>.")
             sys.exit(3)
-        if a.cmd == "istwert" and len(export_dps) > a.max:
-            sys.exit(f"{len(export_dps)} Datenpunkte - mehr als --max {a.max}. Jeder Istwert ist eine Live-Abfrage "
-                     "am Automationsgeraet; Liste verkleinern oder --max bewusst erhoehen.")
+        if a.cmd == "live-values" and len(export_dps) > a.max:
+            sys.exit(f"{len(export_dps)} data points - more than --max {a.max}. Every live value is a query "
+                     "to the automation device; shorten the list or increase --max deliberately.")
 
     password = (ini.get("passwort") or "").strip() or os.environ.get("QANTEON_PASSWORD") \
-        or getpass.getpass(f"Passwort fuer {a.user}@{a.host}: ")
+        or getpass.getpass(f"Password for {a.user}@{a.host}: ")
     q.login(a.user, password)
     try:
         if a.cmd == "info":
@@ -904,7 +944,7 @@ def main():
             show(*q.request("GET", "/api/sessions", {"filter": "is_active::true"}), a.out)
 
         elif a.cmd == "datapoints":
-            params = {"limit": a.limit, "offset": a.offset}
+            params = {"limit": a.limit or 100, "offset": a.offset}
             if a.with_trend:
                 params["with_trend"] = "true"
             if a.filter:
@@ -913,53 +953,58 @@ def main():
                 show(*q.request("GET", "/api/datapoints", params), a.out)
             else:
                 base = {k: v for k, v in params.items() if k not in ("limit", "offset")}
-                collected, status, payload = paginate(q, "/api/datapoints", base, a.limit, a.offset)
+                size = a.limit or LIST_PAGE_SIZE
+                if a.search and not base and not a.offset:
+                    collected, status, payload = datapoint_list(q, section, size, a.reload)
+                else:
+                    collected, status, payload = paginate(q, "/api/datapoints", base, size, a.offset)
                 if status != 200:
                     show(status, payload)
                 if a.search:
                     needle = a.search.lower()
                     collected = [e for e in collected if contains(e, needle)]
-                log(f"# {len(collected)} Eintraege")
+                log(f"# {len(collected)} entries found")
                 output(collected, a.out)
 
-        elif a.cmd == "inventar":
+        elif a.cmd == "inventory":
             stamp = __import__("datetime").datetime.now().strftime("%Y-%m-%d_%H%M")
             prefix = f"ausgabe/inventar_{section}_{stamp}"
-            # 1) alle Datenpunkte inkl. Trend- und Meldungsinformationen
+            # 1) all data points incl. trend and event information
             dps, status, payload = paginate(q, "/api/datapoints",
                                             {"with_trend": "true", "with_event": "true"}, a.limit)
             if status != 200:
                 show(status, payload)
+            (BASE_DIR / "ausgabe").mkdir(exist_ok=True)
             (BASE_DIR / (prefix + "_datenpunkte.json")).write_text(
                 json.dumps(dps, indent=2, ensure_ascii=False), encoding="utf-8")
             enriched = [dict(d, **trend_info(d)) for d in dps if isinstance(d, dict)]
             p, n, c = write_csv(enriched, prefix + "_datenpunkte.csv")
-            print(f"Datenpunkte : {n:6d} Zeilen, {c} Spalten -> {p}")
-            # Uebersicht nach Datenpunkttyp und Objekttyp
+            print(f"Data points : {n:6d} rows, {c} columns -> {p}")
+            # Overview by data point type and object type
             from collections import Counter
             by_type = Counter(str(d.get("dp_type", "?")) for d in dps if isinstance(d, dict))
             by_obj = Counter(BACNET_OBJECT_TYPES.get((d.get("bacnet_addr_detail") or {}).get("object_type"), "-")
                              for d in dps if isinstance(d, dict))
             if by_type:
-                print("  nach dp_type    : " + ", ".join(f"{k} {v}" for k, v in by_type.most_common()))
+                print("  by dp_type     : " + ", ".join(f"{k} {v}" for k, v in by_type.most_common()))
             if by_obj:
-                print("  nach BACnet-Typ : " + ", ".join(f"{k} {v}" for k, v in by_obj.most_common()))
-            # 2) Trends: aus den Datenpunkten mit Feld 'trending' (vollstaendig, mit Bezeichnung).
-            #    /api/trendlogs wird nicht verwendet - es ignoriert 'offset' und liefert nur eine Seite.
+                print("  by BACnet type : " + ", ".join(f"{k} {v}" for k, v in by_obj.most_common()))
+            # 2) Trends: from the data points with the field 'trending' (complete, with designation).
+            #    /api/trendlogs is not used - it ignores 'offset' and only returns one page.
             keep = ["dpid", "std_text", "bms_text", "dp_type", "unit", "bacnet_addr_detail",
                     "trending", "transfer_to_odbc_trend"]
             trends = [dict({k: d[k] for k in keep if k in d}, **trend_info(d))
                       for d in enriched if d.get("trend_vorhanden") == "ja"]
             p, n, c = write_csv(trends, prefix + "_trends.csv")
-            print(f"Trends      : {n:6d} Zeilen, {c} Spalten -> {p}")
-            by_art = Counter(t["trend_art"] for t in trends)
-            if by_art:
-                print("  nach Art       : " + ", ".join(f"{k} {v}" for k, v in by_art.most_common()))
+            print(f"Trends      : {n:6d} rows, {c} columns -> {p}")
+            by_kind = Counter(t["trend_art"] for t in trends)
+            if by_kind:
+                print("  by kind        : " + ", ".join(f"{k} {v}" for k, v in by_kind.most_common()))
             nowin = sum(1 for t in trends if t["trend_aufzeichnung_ab"] == "kein Zeitfenster")
-            print(f"  GLT-Trends ohne Zeitfenster (zeichnen durchgehend auf): {nowin}")
-            print("Die CSV-Dateien lassen sich per Doppelklick in Excel oeffnen (Trennzeichen Semikolon).")
+            print(f"  BMS trends without a time window (record continuously): {nowin}")
+            print("The CSV files open in Excel with a double click (separator: semicolon).")
 
-        elif a.cmd == "istwert":
+        elif a.cmd == "live-values":
             import csv
             import time
             stamp = __import__("datetime").datetime.now()
@@ -970,7 +1015,7 @@ def main():
             pick = {"present-value": "wert", "units": "einheit", "status-flags": "status_flags",
                     "reliability": "zuverlaessigkeit", "out-of-service": "ausser_betrieb",
                     "event-state": "ereigniszustand", "object-name": "objektname", "description": "beschreibung"}
-            if a.alle_eigenschaften:
+            if a.all_properties:
                 cols = ["dpid", "std_text", "bms_text", "zeit", "property_id", "property", "displayvalue", "epicsvalue"]
             else:
                 cols = ["dpid", "std_text", "bms_text", "zeit", "wert", "einheit", "status_flags",
@@ -989,7 +1034,7 @@ def main():
                         log(f"# [{i}/{len(export_dps)}] {dpid}: HTTP {st}")
                         continue
                     ok += 1
-                    if a.alle_eigenschaften:
+                    if a.all_properties:
                         for pr in props:
                             w.writerow([dpid, meta.get("std_text", ""), meta.get("bms_text", ""), now,
                                         pr.get("property_id"), pr.get("property"),
@@ -1010,7 +1055,7 @@ def main():
                             print(f"{dpid:10} {row['wert']:>14} {unit:20} {row['beschreibung'][:60]}")
                     log(f"# [{i}/{len(export_dps)}] {dpid}: ok")
                     time.sleep(PAGE_PAUSE_S)
-            print(f"Istwerte: {ok} von {len(export_dps)} gelesen -> {out}")
+            print(f"Live values: {ok} of {len(export_dps)} read -> {out}")
 
         elif a.cmd == "dp":
             params = {}
@@ -1031,9 +1076,9 @@ def main():
             entries, typ = trend_entries(payload) if status == 200 else ([], None)
             stamps = [int(e["t"]) for e in entries if isinstance(e, dict) and str(e.get("t", "")).isdigit()]
             if stamps:
-                label = "Trenddaten vorhanden" if a.mode == "bounds" else f"{len(stamps)} Werte"
-                print(f"\n{label} von {fmt_local(min(stamps))} bis {fmt_local(max(stamps))}"
-                      + (f"  (Typ {typ})" if typ else ""))
+                label = "Trend data available" if a.mode == "bounds" else f"{len(stamps)} values"
+                print(f"\n{label} from {fmt_local(min(stamps))} to {fmt_local(max(stamps))}"
+                      + (f"  (type {typ})" if typ else ""))
 
         elif a.cmd == "export":
             import csv
@@ -1044,7 +1089,7 @@ def main():
             if not out.is_absolute():
                 out = BASE_DIR / out
             out.parent.mkdir(parents=True, exist_ok=True)
-            print(f"Zeitraum: {fmt_local(t_from)} bis {fmt_local(t_to)}, {len(export_dps)} Datenpunkt(e)")
+            print(f"Period: {fmt_local(t_from)} to {fmt_local(t_to)}, {len(export_dps)} data point(s)")
             cols = ["dpid", "std_text", "bms_text", "zeit", "zeit_utc", "zeitstempel_ms", "wert",
                     "differenz", "typ", "p", "g", "r", "c"]
             total, failed = 0, []
@@ -1055,7 +1100,7 @@ def main():
                 for i, (dpid, meta) in enumerate(export_dps, 1):
                     std_text = meta.get("std_text", "")
                     bms_text = meta.get("bms_text", "")
-                    if not std_text and not bms_text:          # Bezeichnung nachschlagen
+                    if not std_text and not bms_text:          # look up the designation
                         st, d = q.request("GET", "/api/datapoints/" + urllib.parse.quote(dpid, safe=""))
                         if st == 200 and isinstance(d, dict):
                             d = d if "dpid" in d else next((v for v in d.values() if isinstance(v, dict)), d)
@@ -1063,7 +1108,7 @@ def main():
                     rows, typ, st = fetch_trend_table(q, dpid, t_from, t_to, table_state)
                     if st != 200:
                         failed.append(f"{dpid} (HTTP {st})")
-                        log(f"# {dpid}: Abruf fehlgeschlagen, HTTP {st} {STATUS_TEXT.get(st, '')}")
+                        log(f"# {dpid}: query failed, HTTP {st} {STATUS_TEXT.get(st, '')}")
                         continue
                     prev = None
                     for e in rows:
@@ -1079,11 +1124,11 @@ def main():
                                     num_de(v), num_de(diff), typ or "",
                                     e.get("p", ""), e.get("g", ""), e.get("r", ""), e.get("c", "")])
                     total += len(rows)
-                    log(f"# [{i}/{len(export_dps)}] {dpid}: {len(rows)} Werte")
+                    log(f"# [{i}/{len(export_dps)}] {dpid}: {len(rows)} values")
                     time.sleep(PAGE_PAUSE_S)
-            print(f"Export: {total} Werte -> {out}")
+            print(f"Export: {total} values -> {out}")
             if failed:
-                print("Nicht exportiert: " + ", ".join(failed))
+                print("Not exported: " + ", ".join(failed))
 
         elif a.cmd == "spec":
             show(*q.request("PUT", "/api/datapoints", body=spec_body), a.out)

@@ -7,6 +7,7 @@ echo
 echo " === Search data points ==="
 echo " Enter a search term. The texts in the BMS are usually German, e.g. Zähler, Wärmemenge, kWh."
 echo " Leave empty = show the first 100 data points."
+echo " The first search fetches the complete list (several minutes), after that it is fast."
 echo
 ask TERM_ "Search term: "
 echo

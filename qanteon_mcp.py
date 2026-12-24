@@ -37,8 +37,8 @@ logs in again automatically. It logs out on exit.
 Password: qanteon.ini "passwort" or environment variable QANTEON_PASSWORD
 (it cannot be asked for interactively in MCP mode).
 
-German on purpose, because it belongs to other parts of the project: the INI keys, the commands,
-options, log lines and CSV columns of qanteon_api.py, and the folder "ausgabe" (output).
+German on purpose, because existing settings and evaluations depend on it: the INI keys, the CSV
+columns and file names of qanteon_api.py, and the folder "ausgabe" (output).
 
 Start:  uv run --script qanteon_mcp.py      (stdio transport)
 
@@ -174,7 +174,7 @@ def _cli(*args):
         try:
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(log):
                 try:
-                    if args and args[0] != "zertifikat":
+                    if args and args[0] != "certificate":
                         SESSION.ensure()
                     qa.main()
                 except SystemExit as e:
@@ -185,8 +185,8 @@ def _cli(*args):
             sys.argv, qa.Qanteon, qa.getpass.getpass = old_argv, old_cls, old_getpass
     text = out.getvalue().rstrip()
     lines = [l for l in log.getvalue().splitlines() if l.strip()]
-    # "Eintraege" and "offset" come from the (German) log lines of qanteon_api.py
-    pages = [l for l in lines if " offset " in l and l.rstrip().endswith("Eintraege")]
+    # summarise the log lines of qanteon_api.py for the individual pages
+    pages = [l for l in lines if " offset " in l and l.rstrip().endswith(" entries")]
     lines = [l for l in lines if l not in pages]
     if pages:
         lines.insert(0, f"# {len(pages)} pages retrieved")
@@ -227,22 +227,24 @@ mcp = FastMCP(
 async def test_connection() -> str:
     """Script 1: show the certificate of the BMS, compare the fingerprint with qanteon.ini
     and - if it matches - retrieve the server info (stored in ausgabe/serverinfo_<glt>.json)."""
-    cert = await _run("zertifikat")
-    if "ERROR:" in cert or "STIMMT NICHT" in cert:  # "STIMMT NICHT" (mismatch) comes from qanteon_api.py
+    cert = await _run("certificate")
+    if "ERROR:" in cert or "DOES NOT MATCH" in cert:
         return cert
     info = await _run("--out", f"ausgabe/serverinfo_{BMS}.json", "info")
     return f"=== Certificate ===\n{cert}\n\n=== Login and server info ===\n{info}"
 
 
 @mcp.tool()
-async def search_datapoints(search_term: str = "", limit: int = 100) -> str:
+async def search_datapoints(search_term: str = "", limit: int = 100, reload: bool = False) -> str:
     """Script 2: search data points (case-insensitive, searches all fields; the texts in the BMS are
     usually German, e.g. 'Zaehler', 'Waermemenge', 'kWh'). Without `search_term`: the
     first `limit` data points. Returns a compact list (dpid | std_text | bms_text | unit); the complete
-    result is stored as JSON in the folder ausgabe."""
+    result is stored as JSON in the folder ausgabe. The search uses the stored data point list; it is
+    fetched from the BMS if it is missing or older than 7 days, or with reload=True (several minutes)."""
     if search_term.strip():
         out = "ausgabe/search.json"
-        text = await _run("--out", out, "datapoints", "--search", search_term.strip())
+        text = await _run("--out", out, "datapoints", "--search", search_term.strip(),
+                          *(["--reload"] if reload else []))
     else:
         out = "ausgabe/datapoints_page1.json"
         text = await _run("--out", out, "datapoints", "--limit", str(max(1, int(limit))))
@@ -288,7 +290,7 @@ async def query_trend(dpid: str, from_time: str = "", to_time: str = "now") -> s
         csv_path = HERE / "ausgabe" / f"trend_{dpid}.csv"
         sections += ["=== CSV export ===",
                   await _run("--out", str(csv_path), "export", dpid,
-                             f"--von={from_time.strip()}", f"--bis={to_time.strip() or 'now'}")]
+                             f"--from={from_time.strip()}", f"--to={to_time.strip() or 'now'}")]
         if csv_path.exists():
             lines = csv_path.read_text(encoding="utf-8-sig").splitlines()
             preview = lines[:21]
@@ -303,7 +305,7 @@ async def create_inventory() -> str:
     """Script 5: inventory - all data points and trend logs of the BMS as CSV (and JSON) in the
     folder ausgabe (inventar_<glt>_<time>_*.csv). Can take seconds to minutes depending on the size
     of the installation; the query runs page by page with pauses to go easy on the BMS."""
-    text = await _run("inventar")
+    text = await _run("inventory")
     return f"{text}\n\nFolder: {HERE / 'ausgabe'}"
 
 
@@ -318,11 +320,11 @@ async def read_live_values(dpids: list[str] | None = None, all_properties: bool 
     bad = [d for d in ids if not _dpid_ok(d)]
     if bad:
         return f"Invalid data point ID(s): {', '.join(bad)}"
-    extra = ["--alle-eigenschaften"] if all_properties else []
+    extra = ["--all-properties"] if all_properties else []
     if ids:
-        return await _run("istwert", *ids, *extra)
+        return await _run("live-values", *ids, *extra)
     source_list = "export_list.csv" if (HERE / "export_list.csv").exists() else "export_list.txt"
-    return await _run("istwert", "--liste", str(HERE / source_list), *extra)
+    return await _run("live-values", "--list", str(HERE / source_list), *extra)
 
 
 # --------------------------------------------------------------------------- Plant images
@@ -615,8 +617,8 @@ def _export(ids, from_time, to_time, source_list=None, name=None):
     out = OUTPUT / (name or f"export_{BMS}_{_stamp()}.csv")
     args = ["--out", str(out), "export", *ids]
     if source_list:
-        args += ["--liste", source_list]
-    args += [f"--von={from_time.strip()}", f"--bis={(to_time or 'now').strip()}"]
+        args += ["--list", source_list]
+    args += [f"--from={from_time.strip()}", f"--to={(to_time or 'now').strip()}"]
     return _cli(*args), out
 
 

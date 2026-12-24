@@ -21,7 +21,7 @@ ask FROM "From: "
 [ -z "$FROM" ] && exit 0
 ask TO "To (empty = now): " "now"
 echo
-"${PY[@]}" export --liste "$LIST" "--von=$FROM" "--bis=$TO"
+"${PY[@]}" export --list "$LIST" "--from=$FROM" "--to=$TO"
 if [ $? -eq 3 ]; then
   echo
   echo " The list does not contain any data points yet - it is now opened in the editor."

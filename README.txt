@@ -2,7 +2,7 @@
   Qanteon API Client  -  Quick Guide
   Read access to the REST API of Qanteon building management systems
   (Kieback&Peter)
-  Version 1.4.1, as of 4 December 2026
+  Version 1.5.0, as of 24 December 2026
 ==============================================================================
 
 What is this?
@@ -20,9 +20,9 @@ The detailed API description is in  API-Documentation.md  (in German).
 
 The adapter for AI assistants (qanteon_mcp.py) is described in README_MCP.md.
 
-Note on language: the program's messages, its command names (e.g. "inventar",
-"istwert"), the settings in qanteon.ini and the CSV column names are German.
-They are quoted here exactly as they appear, with an explanation in English.
+Note on language: the settings in qanteon.ini, the CSV column names and the names
+of the result files are German because existing evaluations depend on them.
+The former German commands and options (e.g. "istwert", --von, --bis) still work.
 
 
 Contents of the folder
@@ -105,7 +105,7 @@ PASSWORD ("passwort") - two options:
   a) RECOMMENDED: leave "passwort =" empty.
      The program then asks for it in the terminal at every start:
 
-        Passwort für jdoe@10.1.2.3:
+        Password for jdoe@10.1.2.3:
 
      Type the password and press Enter. The input is INVISIBLE
      (no asterisks appear) - this is normal.
@@ -145,7 +145,7 @@ To do so, log in to the BMS via SSH and enter:
 
     openssl s_client -connect 127.0.0.1:443 </dev/null 2>/dev/null | openssl x509 -noout -fingerprint -sha256
 
-If both values match, type  j  (for "ja" = yes) in the terminal and press Enter.
+If both values match, type  y  in the terminal and press Enter.
 The fingerprint is then stored in qanteon.ini and checked on every connection.
 You will not be asked again.
 
@@ -154,24 +154,22 @@ You will not be asked again.
 
 Part 2 logs in and shows the server info:
 
-    # angemeldet als jdoe (userid=..., session_id=...)      (= logged in as)
+    # logged in as jdoe (userid=..., session_id=...)
     # HTTP 200 OK
     { ...version information... }
 
 Typical errors:
-  "Login fehlgeschlagen: HTTP 403"  -> wrong user name or password
-  "Login fehlgeschlagen: HTTP 420"  -> password must be changed in the web interface
-  "Login fehlgeschlagen: HTTP 421"  -> too many open sessions, wait a moment
-  "Login fehlgeschlagen: HTTP 423"  -> user is locked
-  "Keine Verbindung ..."            -> BMS not reachable (VPN? correct IP?)
-  "Noch kein Zertifikat hinterlegt" -> no certificate stored yet: repeat step 3
-                                       and confirm with j
-  "Fingerabdruck stimmt nicht"      -> fingerprint mismatch: a different BMS is
-                                       answering at this address, the certificate
-                                       was renewed - or someone is intercepting
-                                       the connection. Clarify first, then if
-                                       appropriate
-                                       ./qanteon.sh zertifikat --uebernehmen
+  "Login failed: HTTP 403"  -> wrong user name or password
+  "Login failed: HTTP 420"  -> password must be changed in the web interface
+  "Login failed: HTTP 421"  -> too many open sessions, wait a moment
+  "Login failed: HTTP 423"  -> user is locked
+  "No connection to ..."            -> BMS not reachable (VPN? correct IP?)
+  "No certificate stored yet"       -> repeat step 3 and confirm with y
+  "Fingerprint does not match"      -> a different BMS is answering at this
+                                       address, the certificate was renewed - or
+                                       someone is intercepting the connection.
+                                       Clarify first, then if appropriate
+                                       ./qanteon.sh certificate --accept
 
 
 ------------------------------------------------------------------------------
@@ -209,6 +207,10 @@ STEP 5: Targeted queries
     usually German). The result is shown in the terminal and stored completely
     in  ausgabe/search.json . There you find the ID of each data point
     (starts with G).
+    The first search fetches the complete data point list from the BMS, which can
+    take several minutes. The list is stored in ausgabe/ and used for 7 days, so
+    further searches are fast. To fetch it again:
+        ./qanteon.sh datapoints --search kWh --reload
 
 3_show_datapoint.sh
     Enter a data point ID -> all details including trend information.
@@ -226,7 +228,7 @@ STEP 5: Targeted queries
     Every value is a live query to the device. Therefore at most 200 data
     points per run (can be changed with --max) and short pauses in between.
     All BACnet properties of one point:
-        ./qanteon.sh istwert G15585 --alle-eigenschaften
+        ./qanteon.sh live-values G15585 --all-properties
 
 7_create_export.sh   (several data points at once)
     1. Define which data points are exported - one of the two:
@@ -266,11 +268,11 @@ STEP 5: Targeted queries
     points (15) or redraw the image as SVG (16). Scripts 15 and 16 need the
     GUID from script 13 or 14.
 
-Time specifications (From/To; --von/--bis on the command line):
+Time specifications (From/To; --from/--to on the command line):
     01.11.2026            start of day, 00:00 (format DD.MM.YYYY)
     01.11.2026 06:00      with time
     -7d / -12h / -30m     relative: 7 days / 12 hours / 30 minutes ago
-    jetzt or now          current time (default for "To")
+    now                   current time (default for "To")
     "To" with a date only includes the whole day:
     From 01.11.2026 to 30.11.2026 = the entire month of November.
 
@@ -292,11 +294,11 @@ qanteon.sh  (your own calls: open a terminal and change to the folder)
     ./qanteon.sh --help
     ./qanteon.sh datapoints --limit 20
     ./qanteon.sh --out ausgabe/alle.json datapoints --all
-    ./qanteon.sh inventar
-    ./qanteon.sh istwert G15585 G22830
+    ./qanteon.sh inventory
+    ./qanteon.sh live-values G15585 G22830
     ./qanteon.sh datapoints --filter plantimage::<guid>   (data points of a plant image)
-    ./qanteon.sh export G22830 G22831 --von 01.11.2026 --bis 30.11.2026
-    ./qanteon.sh export --liste export_list.txt --von=-30d
+    ./qanteon.sh export G22830 G22831 --from 01.11.2026 --to 30.11.2026
+    ./qanteon.sh export --list export_list.txt --from=-30d
         (always write relative values such as -30d with = )
     ./qanteon.sh trend G0000123 --mode bounds
     ./qanteon.sh get /api/trendlogs --param limit=50
@@ -338,7 +340,7 @@ Effects on the running BMS / security
 - Additional protection: use a BMS user with READ-ONLY RIGHTS.
 - Every login opens a session on the BMS (with its own worker process).
   The program logs out after every call. If the output ends with
-  "WARNUNG: Abmeldung nicht bestaetigt" (logout not confirmed), the session
+  "WARNING: logout not confirmed", the session
   stays open until it times out. Use  ./qanteon.sh sessions  to check whether
   sessions are accumulating.
 - For automatic queries (scheduled jobs): not more often than every few minutes,

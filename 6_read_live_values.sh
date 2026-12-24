@@ -12,11 +12,11 @@ echo
 read -r -a IDS -p "Data points: "
 echo
 if [ ${#IDS[@]} -gt 0 ]; then
-  "${PY[@]}" istwert "${IDS[@]}"
+  "${PY[@]}" live-values "${IDS[@]}"
 else
   LIST="export_list.txt"
   [ -f "export_list.csv" ] && LIST="export_list.csv"
-  "${PY[@]}" istwert --liste "$LIST"
+  "${PY[@]}" live-values --list "$LIST"
 fi
 echo
 pause
