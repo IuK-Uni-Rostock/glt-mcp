@@ -4,7 +4,15 @@
 
 Version 1.5.0 · 24 December 2026 · [GPL-3.0](LICENSE)
 
-A small program that logs in to a Qanteon building management system (BMS; German: GLT) and
+> [!IMPORTANT]
+> **Looking for the MCP adapter for AI assistants? → [README_MCP.md](README_MCP.md)**
+>
+> The adapter `qanteon_mcp.py` is the main part of this project. Its setup, its tools and an
+> [example chat](README_MCP.md#example-chat) are described there. This page only describes the
+> interface to the BMS that the adapter is based on: the client `qanteon_api.py`, its settings and the
+> start scripts.
+
+The client is a small program that logs in to a Qanteon building management system (BMS; German: GLT) and
 retrieves data points, values and trend/meter data via the REST API. It **does not change anything
 in the BMS**.
 
@@ -12,7 +20,6 @@ in the BMS**.
 - **Results as CSV, JSON, PNG or SVG**; the CSV files open directly in (German) Excel
 - **Works with any Qanteon BMS:** only address, user and certificate fingerprint are configured,
   [several BMSs](#several-bmss) are possible
-- **MCP adapter for AI assistants** such as Claude Code, see [README_MCP.md](README_MCP.md)
 
 > [!NOTE]
 > The settings in `qanteon.ini`, the CSV column names and the names of the result files are German
