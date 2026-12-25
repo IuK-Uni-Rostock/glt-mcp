@@ -918,11 +918,16 @@ async def trend_chart(dpids: list[str], from_time: str = "-24h", to_time: str = 
                 i_max, i_min = v.index(max(v)), v.index(min(v))
                 for i in {i_max, i_min}:
                     ax.plot([t[i]], [v[i]], "o", ms=8, color=colour[ds[0]], mec="white", mew=2)
+                span = (end_time - start).total_seconds() or 1
+
+                def align(i):                # labels near the edge must not cover the axis
+                    x = (t[i] - start).total_seconds() / span
+                    return "left" if x < 0.12 else "right" if x > 0.88 else "center"
                 ax.annotate(f"max {_de(v[i_max])} {unit} ({t[i_max]:%d.%m. %H:%M})", (t[i_max], v[i_max]),
-                            xytext=(0, 9), textcoords="offset points", ha="center", fontsize=9, color="#191919")
+                            xytext=(0, 9), textcoords="offset points", ha=align(i_max), fontsize=9, color="#191919")
                 if i_min != i_max:
                     ax.annotate(f"min {_de(v[i_min])} {unit} ({t[i_min]:%d.%m. %H:%M})", (t[i_min], v[i_min]),
-                                xytext=(0, -16), textcoords="offset points", ha="center", fontsize=9, color="#191919")
+                                xytext=(0, -16), textcoords="offset points", ha=align(i_min), fontsize=9, color="#191919")
                 ax.set_title(f"{ds[0]} {e['text']}  –  current {_de(v[-1])} {unit}", loc="left",
                              fontsize=10, color="#191919")
                 lo, hi = min(v), max(v)
