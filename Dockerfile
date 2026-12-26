@@ -1,7 +1,7 @@
 # Qanteon MCP adapter (read-only access to the BMS), stdio transport.
 #
 # Build:  docker build -t qanteon-mcp .
-# Run:    see "Docker" in README_MCP.md
+# Run:    see README_docker.md
 #
 # The image contains no credentials: qanteon.ini is mounted at runtime.
 FROM python:3.12-slim

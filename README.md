@@ -424,7 +424,7 @@ differ. Login, data points and trend values are basic functions and should be th
 | `ausgabe/` | Output folder for all results |
 | `certificate/` | Optional CA files, normally not needed |
 | `tools/` | Helper scripts |
-| `Dockerfile`, `.dockerignore` | Container image of the MCP adapter, see [README_MCP.md](README_MCP.md#docker) |
+| `Dockerfile`, `.dockerignore` | Container image of the MCP adapter, see [README_docker.md](README_docker.md) |
 | `docs/` | Images for the documentation |
 | `tests/` | Automatic tests with fictitious data |
 
