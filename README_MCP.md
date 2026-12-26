@@ -105,6 +105,51 @@ uv run --script qanteon_mcp.py      # starts the server (stdio); stop with Ctrl+
 
 `# Qanteon-MCP: logged in to BMS [glt]` appears on stderr.
 
+### Docker
+
+With the `Dockerfile`, the adapter runs without uv and Python on the host:
+
+```bash
+docker build -t qanteon-mcp .
+```
+
+The image contains **no credentials**. Fill in `qanteon.ini` first and store the fingerprint with
+`./1_test_connection.sh` (steps 1 and 2); the file is then mounted read-only. Entry for the AI client, with
+the full paths of your own folder:
+
+```json
+{
+  "mcpServers": {
+    "qanteon": {
+      "command": "docker",
+      "args": ["run", "--rm", "-i",
+               "-v", "/path/to/qanteon.ini:/app/qanteon.ini:ro",
+               "-v", "/path/to/ausgabe:/app/ausgabe",
+               "qanteon-mcp"]
+    }
+  }
+}
+```
+
+- `-i` is required: the server communicates via stdin/stdout and opens no network port.
+- The tools report paths such as `/app/ausgabe/…`; the files are in the mounted folder `ausgabe` on the host.
+  The data point list is also cached there. Without this mount, the results are lost when the container ends.
+- On Linux, add `"--user", "1000:1000"` with your own user and group ID (`id -u`, `id -g`), so that the
+  container may read `qanteon.ini` and write to `ausgabe`.
+- If a CA file is used (`zertifikat`), also mount the folder: `-v /path/to/certificate:/app/certificate:ro`.
+- Pass environment variables with `-e`, e.g. `-e QANTEON_IDLE_MINUTES=5`. The time zone is `Europe/Berlin`;
+  change it with `-e TZ=…`.
+- The container needs network access to the BMS, including via the VPN of the host if applicable.
+
+Single call without an AI client:
+
+```bash
+docker run --rm -v "$PWD/qanteon.ini:/app/qanteon.ini:ro" -v "$PWD/ausgabe:/app/ausgabe" \
+  qanteon-mcp call fault_overview hours=24
+```
+
+After changes to the Python files, build the image again.
+
 ### Running a tool without an AI client
 
 ```bash

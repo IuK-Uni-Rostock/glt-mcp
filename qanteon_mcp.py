@@ -59,6 +59,7 @@ import io
 import json
 import os
 import re
+import signal
 import sys
 import threading
 import time
@@ -1865,7 +1866,16 @@ def call(argv):
     return 1 if "ERROR:" in text else 0
 
 
+def _terminate(signum, frame):
+    """SIGTERM (e.g. docker stop): log out of the BMS. A normal exit would wait for the blocked stdin."""
+    try:
+        SESSION.logout()
+    finally:
+        os._exit(0)
+
+
 def main():
+    signal.signal(signal.SIGTERM, _terminate)
     try:
         SESSION.login()
         _err(f"# Qanteon-MCP: logged in to BMS [{BMS}]")

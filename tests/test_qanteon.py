@@ -119,6 +119,13 @@ class Session(unittest.TestCase):
             self.assertFalse(self.session.logout_if_idle(50))
         self.api.logout.assert_not_called()
 
+    def test_logout_on_sigterm(self):
+        with mock.patch.object(q, "SESSION", self.session), mock.patch.object(q.os, "_exit") as leave, \
+                contextlib.redirect_stderr(io.StringIO()):
+            q._terminate(15, None)
+        self.api.logout.assert_called_once()
+        leave.assert_called_once_with(0)
+
     def test_setting(self):
         for value, minutes in (("5", 5), ("0", 0), ("abc", 15), ("-1", 0)):
             with mock.patch.dict("os.environ", {"QANTEON_IDLE_MINUTES": value}):

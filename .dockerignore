@@ -1,0 +1,8 @@
+# Only these files get into the image - never credentials, BMS data or messages
+*
+!qanteon_api.py
+!qanteon_mcp.py
+!export_list.txt
+!tools/
+tools/*
+!tools/plant_image_svg.py
