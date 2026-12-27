@@ -17,6 +17,7 @@ Python standard library only.
 """
 import argparse
 import json
+import re
 from html import escape
 from pathlib import Path
 
@@ -25,9 +26,32 @@ CELL = 80  # grid size of the components in pixels
 DIR_ROT = {"RIGHT": 0, "DOWN": 90, "LEFT": 180, "UP": 270, None: 0}
 
 
+HEX_COLOUR = re.compile(r"#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})")
+POINT = re.compile(r"-?[\d.]+,-?[\d.]+")
+NUMERIC_KEYS = {"posX", "posY", "width", "height", "line_width", "text_width", "text_height", "textarea_width"}
+
+
+def clean(node):
+    """Copy of the image data in which all coordinates and sizes are really numbers (anything else -> 0).
+    They are written into SVG attributes; a text there could smuggle a script into the file."""
+    if isinstance(node, list):
+        return [clean(v) for v in node]
+    if not isinstance(node, dict):
+        return node
+    out = {}
+    for k, v in node.items():
+        if k in NUMERIC_KEYS and v is not None and not isinstance(v, (int, float)):
+            try:
+                v = float(v)
+            except (TypeError, ValueError):
+                v = 0
+        out[k] = clean(v)
+    return out
+
+
 def col(argb, default="none"):
     """#AARRGGBB -> (CSS colour, opacity)."""
-    if not argb or not isinstance(argb, str) or not argb.startswith("#"):
+    if not isinstance(argb, str) or not HEX_COLOUR.fullmatch(argb):
         return default, 1.0
     h = argb[1:]
     if len(h) == 8:
@@ -46,7 +70,8 @@ def stroke_attr(argb, width=1, default="#000"):
 
 
 def pts(points):
-    return " ".join(p.replace(" ", "") for p in points)
+    points = (str(p).replace(" ", "") for p in points)
+    return " ".join(p for p in points if POINT.fullmatch(p))
 
 
 def t(text, x, y, size=12, anchor="start", color="#000", weight="normal", extra=""):
@@ -122,7 +147,7 @@ SMALL_TYPES = {"sensor", "guardian"}
 
 
 def render(img, comps=None, dps=None, mark=None, title=""):
-    comps, dps = comps or {}, dps or {}
+    img, comps, dps = clean(img), comps or {}, dps or {}
     W, H = img["width"], img["height"]
     bg, bga = col(img.get("background", {}).get("color"), "#fff")
     top = 70 if title else 0

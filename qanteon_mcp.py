@@ -753,7 +753,7 @@ def _reduced_series(ids, t0, t1, out, with_lead=True):
                          "v": [w[1] for w in values]}
         time.sleep(qa.PAGE_PAUSE_S)
     with open(out, "w", encoding="utf-8-sig", newline="") as fh:
-        w = csv.writer(fh, delimiter=";")
+        w = qa.CsvWriter(fh)
         # same column names as the full export of qanteon_api.py
         w.writerow(["dpid", "bms_text", "zeit", "zeitstempel_ms", "wert", "c"])
         w.writerows(lines)
@@ -854,7 +854,7 @@ async def trend_chart(dpids: list[str], from_time: str = "-24h", to_time: str = 
             with open(raw, encoding="utf-8-sig", newline="") as fi, \
                     open(out, "w", encoding="utf-8-sig", newline="") as fo:
                 r = csv.reader(fi, delimiter=";")
-                w = csv.writer(fo, delimiter=";")
+                w = qa.CsvWriter(fo)
                 header = next(r, None)
                 if header:
                     w.writerow(header)
@@ -1440,7 +1440,7 @@ async def fault_overview(hours: float = 120, building: str = "", max_entries: in
         out = OUTPUT / f"faults_{_stamp()}.csv"
         out.parent.mkdir(parents=True, exist_ok=True)
         with open(out, "w", encoding="utf-8-sig", newline="") as fh:
-            w = csv.writer(fh, delimiter=";")
+            w = qa.CsvWriter(fh)
             w.writerow(["building", "dpid", "plain_text", "value", "faults", "most_within_24h", "flapping",
                         "open_since", "last_start", "total_duration_h"])
             for g in sorted(faults, key=lambda g: (g["building"], -g["count"])):
@@ -1642,7 +1642,7 @@ async def query_consumption(target: str, from_time: str = "-7d", to_time: str = 
         out = OUTPUT / f"consumption_{name}_{stamp}.csv"
         z = notes + [f"Consumption {resolved[1]} ({resolved[0]}), {qa.fmt_local(t0)} to {qa.fmt_local(t1)}, interval {interval}"]
         with open(out, "w", encoding="utf-8-sig", newline="") as fh:
-            w = csv.writer(fh, delimiter=";")
+            w = qa.CsvWriter(fh)
             w.writerow(["target", "medium", "unit", "time", "consumption", "costs"])
             for u, unit, values in results:
                 figures = [v for _, v, _ in values if isinstance(v, (int, float))]
@@ -1770,7 +1770,7 @@ async def compare_consumption(target: str, from_time: str = "-7d", to_time: str 
         out.parent.mkdir(parents=True, exist_ok=True)
         n_days = (end - dt.timedelta(seconds=1)).date().toordinal() - start.date().toordinal() + 1
         with open(out, "w", encoding="utf-8-sig", newline="") as fh:
-            w = csv.writer(fh, delimiter=";")
+            w = qa.CsvWriter(fh)
             w.writerow(["target", "medium", "unit", "date_a", "consumption_a", "date_b", "consumption_b", "difference"])
             for key in dict.fromkeys([*now_values, *before]):
                 medium_name, unit, _ = now_values.get(key) or before[key]

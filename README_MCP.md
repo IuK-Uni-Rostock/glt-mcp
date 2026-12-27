@@ -384,10 +384,13 @@ Column `c` for trend values: `N` normal, `E`/`S` substitute or start value (igno
 
 ## Security
 
-- **Read-only.** Every query goes through the list `READ_ONLY_GET` in `qanteon_api.py`;
-  other paths are rejected. The adapter does not offer writing methods (PUT/POST/DELETE).
+- **Read-only.** Queries use either fixed read paths in the code or the list `READ_ONLY_GET` in
+  `qanteon_api.py`, which rejects other paths. The adapter does not offer writing methods (PUT/POST/DELETE).
   The only exceptions are internal: login (POST) and logout.
 - **Certificate pinning.** Connections are only made if the SHA-256 fingerprint matches.
+- **No redirects.** They are not followed, so the session token never reaches another address.
+- **Texts from the BMS are not trusted.** CSV texts that Excel would run as a formula get a leading
+  apostrophe; plant images only take over valid colours and numbers.
 - **One session.** The server logs in once at startup, logs in again automatically on
   HTTP 401 and logs out when it exits. After 15 minutes without a query, it logs out and logs in again
   on the next query (`QANTEON_IDLE_MINUTES`), because the BMS only allows a limited number of sessions. If the process is killed (e.g. on reconnect), the

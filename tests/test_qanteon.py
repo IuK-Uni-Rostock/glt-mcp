@@ -5,13 +5,16 @@ Run:  uv run --no-project --python 3.12 --with 'mcp<2' --with matplotlib python 
 import asyncio
 import contextlib
 import datetime as dt
+import http.server
 import io
 import json
 import re
 import sys
 import tempfile
+import threading
 import time
 import unittest
+import xml.dom.minidom
 from pathlib import Path
 from unittest import mock
 
@@ -232,6 +235,67 @@ class Comparison(ToolTest):
 
     def test_unclear_target(self):
         self.assertIn("No building/property found", asyncio.run(q.compare_consumption("nowhere", "14.12.2026", "14.12.2026")))
+
+
+class Security(unittest.TestCase):
+    def test_redirect_is_not_followed(self):
+        received = []
+
+        class Target(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                received.append(self.path)
+                self.send_response(200)
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        class Redirect(Target):
+            def do_GET(self):
+                self.send_response(302)
+                self.send_header("Location", f"http://127.0.0.1:{target.server_port}/other")
+                self.end_headers()
+
+        target, source = (http.server.HTTPServer(("127.0.0.1", 0), h) for h in (Target, Redirect))
+        for server in (target, source):
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            self.addCleanup(server.server_close)
+            self.addCleanup(server.shutdown)
+        for options in ({"fingerprint": "00" * 32}, {"verify": False}, {}):
+            api = qa.Qanteon("bms", qa.build_opener(**options), timeout=5)
+            api.base, api.token = f"http://127.0.0.1:{source.server_port}", "secret"
+            self.assertEqual(api.request("GET", "/api/x")[0], 302)
+        self.assertEqual(received, [])
+
+    def test_csv_formulas(self):
+        for text in ("=1+1", "+cmd|x", "-A1", "@SUM(A1)", " =1+1"):
+            self.assertEqual(qa.csv_safe(text), "'" + text)
+        for value in ("-5,3", "+7", "-1.5e-3", "-", "", "Zähler = 1", -5.3, None):
+            self.assertEqual(qa.csv_safe(value), value)
+
+    def test_svg_injection(self):
+        bad = '1"/><script>alert(1)</script><rect x="0'
+        prop = {"text": bad, "text_width": bad, "text_height": bad, "text_color": "#" + bad, "fill_color": "#" + bad,
+                "d1": "#" + bad, "direction": bad, "label_text": bad, "plantimage_link": bad,
+                "connection_is_plantimage": "True"}
+        types = ["statictext", "sensor", "guardian", "setpoint", "fan", "valve", "ducttpiece", "pipeend", "airregister"]
+        image = {"width": bad, "height": bad, "background": {"color": "#" + bad},
+                 "canvas": [{"type": "rectangle", "posX": bad, "posY": bad, "width": "5", "height": "5",
+                             "line_width": bad, "line_color": "#" + bad, "fill_color": "#" + bad},
+                            {"type": "path", "points": [bad, "1,2"]},
+                            {"type": "image", "path": bad, "posX": 0, "posY": 0, "width": 90, "height": 9}],
+                 "connectors": [{"type": "pipe", "color": "#" + bad, "lines": [[bad, "1,2"]]}],
+                 "components": [{"id": bad + t, "type": t, "posX": bad, "posY": 1, "properties": prop,
+                                 "textarea": {"posX": bad, "posY": bad, "properties": {"textarea_width": bad}}}
+                                for t in types]}
+        comps = {bad + t: [{"dpid": bad, "bms_text": bad, "unit": bad}] for t in types}
+        svg, _ = q.svg_renderer.render(image, comps, {}, bad, bad)
+        elements = {e.tagName for e in xml.dom.minidom.parseString(svg).getElementsByTagName("*")}
+        self.assertNotIn("script", elements)
+
+    def test_svg_colours(self):
+        self.assertEqual(q.svg_renderer.col("#80FF0000"), ("#FF0000", 0.502))
+        self.assertEqual(q.svg_renderer.pts(["1, 2", "-3.5,4"]), "1,2 -3.5,4")
 
 
 class Consistency(unittest.TestCase):

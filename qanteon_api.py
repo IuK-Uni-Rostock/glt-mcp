@@ -95,6 +95,11 @@ READ_ONLY_GET = [re.compile(p + r"/?") for p in (
 STATUS_TEXT = {
     200: "OK",
     201: "created",
+    301: "redirect - not followed for security reasons, check 'host' in qanteon.ini",
+    302: "redirect - not followed for security reasons, check 'host' in qanteon.ini",
+    303: "redirect - not followed for security reasons, check 'host' in qanteon.ini",
+    307: "redirect - not followed for security reasons, check 'host' in qanteon.ini",
+    308: "redirect - not followed for security reasons, check 'host' in qanteon.ini",
     400: "Bad Request (wrong parameter or body)",
     401: "no session or invalid session",
     403: "access denied (wrong user name/password?)",
@@ -201,9 +206,17 @@ def fetch_server_cert(host, timeout):
     return hashlib.sha256(der).hexdigest(), info
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Does not follow redirects: urllib would send the session token to the new address as well,
+    even to another host or without encryption. The 3xx status is returned like any other error."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 def build_opener(fingerprint=None, cafile=None, verify=True):
     """urllib opener without the system proxy, with fingerprint or CA verification."""
-    handlers = [urllib.request.ProxyHandler({})]  # always contact the BMS directly, never via a proxy
+    # always contact the BMS directly: never via a proxy, never at another address
+    handlers = [urllib.request.ProxyHandler({}), NoRedirect()]
 
     if not verify:
         handlers.append(urllib.request.HTTPSHandler(context=ssl._create_unverified_context()))
@@ -469,9 +482,33 @@ def flatten(d, prefix=""):
     return out
 
 
+NUMBER_RE = re.compile(r"[+-]?[\d.,]+([eE][+-]?\d+)?")
+
+
+def csv_safe(value):
+    """Texts that Excel would run as a formula (= + - @ at the start) get a leading apostrophe; numbers stay."""
+    if isinstance(value, str) and len(value) > 1 and value.lstrip()[:1] in ("=", "+", "-", "@") \
+            and not NUMBER_RE.fullmatch(value.strip()):
+        return "'" + value
+    return value
+
+
+class CsvWriter:
+    """csv.writer with a semicolon as separator and protection against formulas in texts from the BMS."""
+    def __init__(self, fh):
+        import csv
+        self._writer = csv.writer(fh, delimiter=";")
+
+    def writerow(self, row):
+        self._writer.writerow([csv_safe(v) for v in row])
+
+    def writerows(self, rows):
+        for row in rows:
+            self.writerow(row)
+
+
 def write_csv(rows, path):
     """CSV for German Excel: semicolon, UTF-8 with BOM, preferred columns first."""
-    import csv
     flat = []
     for r in rows:
         f = flatten(r) if isinstance(r, dict) else {"wert": r}
@@ -489,9 +526,9 @@ def write_csv(rows, path):
         path = BASE_DIR / path
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "w", encoding="utf-8-sig", newline="") as fh:
-        w = csv.DictWriter(fh, fieldnames=cols, delimiter=";", extrasaction="ignore")
-        w.writeheader()
-        w.writerows(flat)
+        w = CsvWriter(fh)
+        w.writerow(cols)
+        w.writerows([f.get(c, "") for c in cols] for f in flat)
     return path, len(flat), len(cols)
 
 
@@ -1029,7 +1066,6 @@ def main():
             print("The CSV files open in Excel with a double click (separator: semicolon).")
 
         elif a.cmd == "live-values":
-            import csv
             import time
             stamp = __import__("datetime").datetime.now()
             out = Path(a.out or f"ausgabe/istwerte_{section}_{stamp:%Y-%m-%d_%H%M}.csv")
@@ -1046,7 +1082,7 @@ def main():
                         "zuverlaessigkeit", "ausser_betrieb", "ereigniszustand", "objektname", "beschreibung", "fehler"]
             ok = 0
             with open(out, "w", encoding="utf-8-sig", newline="") as fh:
-                w = csv.writer(fh, delimiter=";")
+                w = CsvWriter(fh)
                 w.writerow(cols)
                 for i, (dpid, meta) in enumerate(export_dps, 1):
                     st, p = q.request("GET", "/api/bacprops", {"filter": f'"dpid::{dpid}"'})
@@ -1105,7 +1141,6 @@ def main():
                       + (f"  (type {typ})" if typ else ""))
 
         elif a.cmd == "export":
-            import csv
             import time
             t_from, t_to = export_range
             stamp = __import__("datetime").datetime.now().strftime("%Y-%m-%d_%H%M")
@@ -1119,7 +1154,7 @@ def main():
             total, failed = 0, []
             table_state = {"limit": max(MIN_TABLE_LIMIT, a.limit)}
             with open(out, "w", encoding="utf-8-sig", newline="") as fh:
-                w = csv.writer(fh, delimiter=";")
+                w = CsvWriter(fh)
                 w.writerow(cols)
                 for i, (dpid, meta) in enumerate(export_dps, 1):
                     std_text = meta.get("std_text", "")
