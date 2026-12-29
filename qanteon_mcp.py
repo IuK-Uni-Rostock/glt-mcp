@@ -52,6 +52,7 @@ Run a single tool without an MCP client (used by the start scripts 8_ to 18_):
         uv run --script qanteon_mcp.py call trend_chart dpids=G1390,G650 from_time=-24h
 """
 import atexit
+import base64
 import contextlib
 import functools
 import inspect
@@ -63,6 +64,7 @@ import signal
 import sys
 import threading
 import time
+import urllib.parse
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -389,21 +391,24 @@ IMAGE_TIMEOUT = 180          # the BMS sometimes responds very slowly for plant 
 SKIP_COMPONENTS = {"statictext", "ductend", "ducttpiece", "pipetpiece", "pipeend"}
 
 
-def _get(path, params=None, headers=None):
-    """Read-only GET query via the persistent session (only paths from qa.READ_ONLY_GET).
+def _get(path, params=None, headers=None, binary=False):
+    """Read-only GET query via the persistent session (only paths from qa.READ_ONLY_GET,
+    with binary=True only files from qa.READ_ONLY_GRAPHICS, returned as bytes).
     Logs in again once on HTTP 401. Connection error -> RuntimeError."""
-    if not any(r.fullmatch(path) for r in qa.READ_ONLY_GET):
+    if not any(r.fullmatch(path) for r in ([qa.READ_ONLY_GRAPHICS] if binary else qa.READ_ONLY_GET)):
         raise RuntimeError(f"Path not permitted: {path}")
+    if binary:
+        path = urllib.parse.quote(path)
     out, log = io.StringIO(), io.StringIO()
     with _lock, contextlib.redirect_stdout(out), contextlib.redirect_stderr(log):
         try:
             api = SESSION.ensure()
             api.timeout = max(api.timeout, IMAGE_TIMEOUT)
-            st, p = api.request("GET", path, params, None, headers)
+            st, p = api.request("GET", path, params, None, headers, binary)
             if st == 401:
                 api = SESSION.relogin()
                 api.timeout = max(api.timeout, IMAGE_TIMEOUT)
-                st, p = api.request("GET", path, params, None, headers)
+                st, p = api.request("GET", path, params, None, headers, binary)
         except SystemExit as e:
             raise RuntimeError(str(e.code)) from None
         finally:
@@ -476,6 +481,52 @@ def _components(guid, image, reload=False):
         time.sleep(qa.PAGE_PAUSE_S)
     _write_json(file_path, res)
     return res
+
+
+def _image_type(data):
+    """MIME type according to the content; None if it is not a known image format."""
+    for start, mime in ((b"\x89PNG", "png"), (b"\xff\xd8", "jpeg"), (b"GIF8", "gif"), (b"BM", "bmp")):
+        if data.startswith(start):
+            return "image/" + mime
+    return "image/svg+xml" if b"<svg" in data[:2000] else None
+
+
+def _data_uri(data):
+    """Image file as data URI; BMP becomes PNG (smaller, and not every SVG program can display BMP)."""
+    mime = _image_type(data)
+    if mime == "image/bmp":
+        try:
+            from PIL import Image       # comes with matplotlib
+            buffer = io.BytesIO()
+            Image.open(io.BytesIO(data)).convert("RGB").save(buffer, "PNG", optimize=True)
+            data, mime = buffer.getvalue(), "image/png"
+        except (ImportError, OSError, ValueError):
+            pass
+    return f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}"
+
+
+def _graphics(image, reload=False):
+    """Embedded graphics of a plant image: ({path: data URI}, [paths that could not be loaded]).
+    The files are cached in ausgabe/graphics."""
+    paths = {(image.get("background", {}).get("image") or {}).get("path")}
+    paths |= {c.get("path") for c in image.get("canvas", []) if c.get("type") == "image"}
+    found, missing = {}, []
+    for path in sorted(p for p in paths if p):
+        if not qa.READ_ONLY_GRAPHICS.fullmatch(path):
+            missing.append(path)
+            continue
+        file_path = OUTPUT / "graphics" / path.rsplit("/", 1)[1]
+        if file_path.exists() and not reload:
+            data = file_path.read_bytes()
+        else:
+            st, data = _get(path, binary=True)
+            if st != 200 or not _image_type(data):
+                missing.append(path)
+                continue
+            file_path.parent.mkdir(parents=True, exist_ok=True)
+            file_path.write_bytes(data)
+        found[path] = _data_uri(data)
+    return found, missing
 
 
 def _check_guid(guid):
@@ -575,12 +626,12 @@ async def list_plant_image_datapoints(guid: str, reload: bool = False) -> str:
 
 @mcp.tool()
 async def draw_plant_image(guid: str, highlight_dpid: str = "", reload: bool = False) -> str:
-    """Redraws a plant image as SVG (ausgabe/PlantImage_<name>.svg): drawing area,
-    ducts, pipes, texts and components with their data point IDs (tooltip with plain text).
+    """Redraws a plant image as SVG (ausgabe/PlantImage_<name>.svg): background graphics
+    (e.g. floor plans), drawing area, ducts, pipes, texts and components with their data point IDs (tooltip with plain text).
     Optionally, the component of `highlight_dpid` is highlighted in red.
     The first time, the data point mapping is queried for each component (often 30-60 queries,
     several minutes if the BMS is slow); after that it comes from the cache.
-    Symbols are simplified because the API does not provide the original graphics."""
+    Component symbols are simplified because the API does not provide the original symbols."""
     def run():
         g = _check_guid(guid)
         mark = highlight_dpid.strip() or None
@@ -591,7 +642,8 @@ async def draw_plant_image(guid: str, highlight_dpid: str = "", reload: bool = F
         dps = {e["dpid"]: e for e in _image_datapoints(g, reload) if isinstance(e, dict) and "dpid" in e}
         label = next((b.get("label") for b in _image_list() if b.get("guid") == g), g)
         title = f"Plant image {label}" + (f" – highlighted: {mark}" if mark else "")
-        svg, marked = svg_renderer.render(image, comps, dps, mark, title)
+        graphics, missing = _graphics(image, reload)
+        svg, marked = svg_renderer.render(image, comps, dps, mark, title, graphics)
         name = re.sub(r"[^A-Za-z0-9ÄÖÜäöüß_-]+", "_", str(label)).strip("_") or g
         out = OUTPUT / f"PlantImage_{name}{'_' + mark if mark else ''}.svg"
         out.write_text(svg, encoding="utf-8")
@@ -599,6 +651,8 @@ async def draw_plant_image(guid: str, highlight_dpid: str = "", reload: bool = F
         text = [f"SVG saved: {out}",
                 f"Image '{label}': {image.get('width')}x{image.get('height')} px, {len(image.get('components', []))} components, "
                 f"{mapped} with data points, {len(dps)} data points in the image."]
+        if missing:
+            text.append("Graphics not available, placeholder drawn: " + ", ".join(missing))
         if mark:
             text.append(f"Highlighted: {mark} = component {marked['type']} {marked['id']} at "
                         f"({marked['posX']}, {marked['posY']})" if marked

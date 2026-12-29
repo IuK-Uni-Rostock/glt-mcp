@@ -91,6 +91,9 @@ READ_ONLY_GET = [re.compile(p + r"/?") for p in (
     r"/api/consumptions",
     r"/api/costs",
 )]
+# Graphics embedded in plant images (floor plans, diagrams): single files of this folder only.
+# Separate from the list above because the command "get" outputs text, not image files.
+READ_ONLY_GRAPHICS = re.compile(r"/be_images/[^/\\?#%\x00-\x1f]+\.(bmp|gif|jpe?g|png|svg)", re.I)
 
 STATUS_TEXT = {
     200: "OK",
@@ -262,7 +265,7 @@ class Qanteon:
         self.token = None
         self.session_id = None
 
-    def request(self, method, path, params=None, body=None, extra_headers=None):
+    def request(self, method, path, params=None, body=None, extra_headers=None, binary=False):
         url = self.base + path
         if params:
             url += "?" + urllib.parse.urlencode(params)
@@ -292,6 +295,8 @@ class Qanteon:
             sys.exit(f"No connection to {self.base}: {reason}")
         except (socket.timeout, TimeoutError):
             sys.exit(f"Timeout for {self.base}")
+        if binary:
+            return status, raw
         text = raw.decode("utf-8", "replace")
         try:
             payload = json.loads(text) if text.strip() else None

@@ -97,6 +97,13 @@ class Client(unittest.TestCase):
             self.assertFalse(allowed(path), path)
             with self.assertRaises(RuntimeError):
                 q._get(path)
+        graphic = lambda p: bool(qa.READ_ONLY_GRAPHICS.fullmatch(p))
+        self.assertTrue(graphic("/be_images/GR_0EG.bmp"))
+        for path in ("/be_images/", "/be_images/../api/reinitdev", "/be_images/a/b.png", "/be_images/x.php",
+                     "/be_images/%2e%2e.png", "/be_images/x.png?a=b", "/api/reinitdev", "/be_images/x.php/y.png"):
+            self.assertFalse(graphic(path), path)
+            with self.assertRaises(RuntimeError):
+                q._get(path, binary=True)
 
 
 class Session(unittest.TestCase):
@@ -293,6 +300,26 @@ class Security(unittest.TestCase):
         elements = {e.tagName for e in xml.dom.minidom.parseString(svg).getElementsByTagName("*")}
         self.assertNotIn("script", elements)
 
+    def test_plant_image_graphics(self):
+        """Graphics are embedded, unknown files get a placeholder, foreign paths are not queried."""
+        png, asked = b"\x89PNG....", []
+        image = {"width": 100, "height": 100, "canvas": [
+                     {"type": "image", "path": "/api/reinitdev", "posX": 0, "posY": 0, "width": 9, "height": 9},
+                     {"type": "image", "path": "/be_images/b.jpg", "posX": 0, "posY": 0, "width": 9, "height": 9}],
+                 "background": {"image": {"path": "/be_images/a.png", "posX": 0, "posY": 0, "width": 99, "height": 99}}}
+
+        def get(path, params=None, headers=None, binary=False):
+            asked.append(path)
+            return (200, png) if path.endswith("a.png") else (200, b"<html>login</html>")
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(q, "OUTPUT", Path(d)), mock.patch.object(q, "_get", get):
+            found, missing = q._graphics(image)
+            self.assertEqual(q._graphics(image)[0], found)
+        self.assertEqual(asked, ["/be_images/a.png", "/be_images/b.jpg", "/be_images/b.jpg"])
+        self.assertEqual(missing, ["/api/reinitdev", "/be_images/b.jpg"])
+        svg, _ = q.svg_renderer.render(image, graphics=found)
+        self.assertEqual(svg.count("<image "), 1)
+        self.assertIn("data:image/png;base64,", svg)
+
     def test_svg_labels(self):
         """Labels sit opposite the symbol, status symbols stay small, data point lists cover nothing."""
         r = q.svg_renderer
@@ -300,6 +327,9 @@ class Security(unittest.TestCase):
         self.assertEqual(r.label_x(part("sensor", alignment="LEFT", text_width=80)), 120)
         self.assertEqual(r.label_x(part("sensor", alignment="RIGHT", text_width=80)), 20)
         self.assertEqual(r.boxes(part("actualdigitalvalue", show_mode="SYMBOL")), [(100, 200, 20, 20)])
+        turned = lambda a: r.boxes(part("statictext", text="Control", text_width=140, text_height=20, rotate=a))
+        self.assertEqual(turned(-90), [(100, 60, 20, 140)])
+        self.assertEqual(turned(90), [(80, 200, 20, 140)])
         self.assertEqual(r.free_place(50, 50, 80, 20, [], 500, 500), (50, 50))
         x, y = r.free_place(50, 50, 80, 20, [(60, 55, 80, 20)], 500, 500)
         self.assertTrue(x + 80 <= 60 or x >= 140 or y + 20 <= 55 or y >= 75)

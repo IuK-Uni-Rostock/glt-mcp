@@ -340,7 +340,9 @@ totals, difference, percentage and a daily table. `target` and `medium` as for `
 - `list_plant_image_datapoints(guid)` – data points of an image.
 - `draw_plant_image(guid, highlight_dpid="")` – simplified SVG redrawing
   (`ausgabe/PlantImage_<name>.svg`); the first creation sends a query for each component and
-  can take several minutes if the BMS is slow.
+  can take several minutes if the BMS is slow. Background graphics of the image (floor plans, diagrams)
+  are loaded from the BMS and embedded; files that cannot be loaded are shown as a placeholder.
+  The SVG can therefore contain floor plans – only pass it on accordingly.
 
 ---
 
@@ -373,6 +375,7 @@ Everything is stored in the folder `ausgabe/` (output):
 | `datapoints_cache_<glt>.json` | Data point list for the search (cache, 7 days) |
 | `facilities.json` | Property tree (cache, refreshed with `reload=True`) |
 | `plantimages*.json` | Plant images (cache) |
+| `graphics/` | Background graphics of the plant images (cache) |
 | `ems_consumption_points.json`, `ems_media.json` | EMS master data (cache) |
 | `inventar_*` | Inventory |
 
@@ -385,7 +388,8 @@ Column `c` for trend values: `N` normal, `E`/`S` substitute or start value (igno
 ## Security
 
 - **Read-only.** Queries use either fixed read paths in the code or the list `READ_ONLY_GET` in
-  `qanteon_api.py`, which rejects other paths. The adapter does not offer writing methods (PUT/POST/DELETE).
+  `qanteon_api.py`, which rejects other paths. Graphics of plant images may only be loaded as single
+  image files from `/be_images/` (`READ_ONLY_GRAPHICS`). The adapter does not offer writing methods (PUT/POST/DELETE).
   The only exceptions are internal: login (POST) and logout.
 - **Certificate pinning.** Connections are only made if the SHA-256 fingerprint matches.
 - **No redirects.** They are not followed, so the session token never reaches another address.
@@ -446,8 +450,8 @@ Create new tools as `async` functions with `@mcp.tool()` in `qanteon_mcp.py`. Th
 assistant sees the docstring – it should state the purpose, parameters and limitations.
 Building blocks:
 
-- `_get(path, params=None, headers=None)` – read query via the persistent session
-  (only paths from `READ_ONLY_GET`, new login on 401).
+- `_get(path, params=None, headers=None, binary=False)` – read query via the persistent session
+  (only paths from `READ_ONLY_GET`, new login on 401; `binary=True`: image files from `READ_ONLY_GRAPHICS`).
 - `_cli(*args)` / `_run(*args)` – run commands of `qanteon_api.py` in-process.
 - `_error_text(fn)` – runs `fn` in a thread and returns a `RuntimeError` as text.
 - `_period(from_time, to_time)`, `_dp_info(dpid)`, `_trend_reduced(...)`, `_properties()`.

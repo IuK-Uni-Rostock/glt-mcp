@@ -288,6 +288,7 @@ different units each get their own subplot. Result: `ausgabe/Trend_<IDs>_<time>.
 
 1. Find the image by name (**13**) or by data point (**14**). Both show its GUID.
 2. With the GUID, list the data points (**15**) or redraw the image as SVG (**16**).
+   Background graphics such as floor plans are included.
 
 ### Overview and comparison (17, 18)
 

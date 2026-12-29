@@ -175,7 +175,7 @@ def symbol(c):
     if typ == "compressor":
         return (f'<rect x="{x + 4}" y="{y + 4}" width="{w - 8}" height="{h - 8}" fill="#eee" stroke="#000" stroke-width="2"/>'
                 + t("Compressor", cx, cy, 14, "middle"))
-    if typ == "universalcomponent":         # freely chosen graphic, not available via the API
+    if typ == "universalcomponent":         # freely chosen symbol, drawn as a plain box
         uw, uh = p.get("text_width") or 40, p.get("text_height") or 40
         return f'<rect x="{x}" y="{y}" width="{uw}" height="{uh}" fill="#d8d8d8" stroke="#999" stroke-dasharray="4 3"/>'
     if typ == "pipedamper":
@@ -254,6 +254,11 @@ VALUE_TYPES = {"sensorlabel", "actualvalue", "actualdigitalvalue", "setpoint", "
 SMALL_TYPES = {"sensor", "guardian", "meter"}
 
 
+def fit(dpids, width):
+    """Font size at which the data point IDs fit into the field."""
+    return round(max(5, min(11, width / (0.56 * max(1, len(", ".join(dpids)))))), 1)
+
+
 def value_width(p):
     """Width of a value field; as a pure status symbol it is only as large as the symbol."""
     return 20 if p.get("show_mode") == "SYMBOL" else p.get("text_width") or 80
@@ -269,7 +274,9 @@ def boxes(c):
     """Areas (x, y, width, height) that a component occupies and that a data point list must not cover."""
     typ, p, x, y = c["type"], c.get("properties", {}), c["posX"], c["posY"]
     if typ == "statictext":
-        return [(x, y, p.get("text_width") or 100, p.get("text_height") or 20)] if str(p.get("text") or "").strip() else []
+        w, h = p.get("text_width") or 100, p.get("text_height") or 20
+        x, y, w, h = {90: (x - h, y, h, w), -90: (x, y - w, h, w)}.get(p.get("rotate"), (x, y, w, h))
+        return [(x, y, w, h)] if str(p.get("text") or "").strip() else []
     if typ in SMALL_TYPES:
         return [(x, y, 20, 20), (label_x(c), y, p.get("text_width") or 80, 20)]
     if typ in VALUE_TYPES:
@@ -289,7 +296,19 @@ def free_place(x, y, w, h, taken, max_x, max_y, reach=200, step=10):
     return next(((x + dx, y + dy) for dx, dy in moves if free(x + dx, y + dy)), (x, y))
 
 
-def render(img, comps=None, dps=None, mark=None, title=""):
+def graphic(c, graphics):
+    """Embedded graphic of the image: from `graphics` ({path: href}), otherwise a placeholder."""
+    path, area = c.get("path") or "", f'x="{c["posX"]}" y="{c["posY"]}" width="{c["width"]}" height="{c["height"]}"'
+    if graphics.get(path):
+        return f'<image {area} preserveAspectRatio="none" href="{escape(graphics[path])}"/>'
+    out = (f'<rect {area} fill="#d8d8d8" stroke="#999" stroke-dasharray="4 3"><title>{escape(path)} '
+           f'(graphic not loaded)</title></rect>')
+    if c["width"] > 60:
+        out += t(Path(path).stem, c["posX"] + c["width"] / 2, c["posY"] + c["height"] / 2, 12, "middle", "#666")
+    return out
+
+
+def render(img, comps=None, dps=None, mark=None, title="", graphics=None):
     img, comps, dps = clean(img), comps or {}, dps or {}
     W, H = img["width"], img["height"]
     bg, bga = col(img.get("background", {}).get("color"), "#fff")
@@ -300,7 +319,10 @@ def render(img, comps=None, dps=None, mark=None, title=""):
          f'<rect y="-{top}" width="{W}" height="{H + top + foot}" fill="#fff"/>',
          f'<rect width="{W}" height="{H}" fill="{bg}" fill-opacity="{bga}"/>']
 
-    # 1) Drawing area
+    # 1) Drawing area, starting with the background graphic (often floor plans or whole diagrams)
+    back = img.get("background", {}).get("image") or {}
+    if back.get("path") and back.get("width") and back.get("height"):
+        o.append(graphic(back, graphics or {}))
     for c in img.get("canvas", []):
         if c["type"] == "rectangle" and c.get("width") and c.get("height"):
             o.append(f'<rect x="{c["posX"]}" y="{c["posY"]}" width="{c["width"]}" height="{c["height"]}" '
@@ -310,12 +332,7 @@ def render(img, comps=None, dps=None, mark=None, title=""):
             o.append(f'<{tag} points="{pts(c["points"])}" {fill_attr(c.get("fill_color"))} '
                      f'{stroke_attr(c.get("line_color"), c.get("line_width", 1))}/>')
         elif c["type"] == "image":
-            name = Path(c.get("path", "")).stem
-            o.append(f'<rect x="{c["posX"]}" y="{c["posY"]}" width="{c["width"]}" height="{c["height"]}" '
-                     f'fill="#d8d8d8" stroke="#999" stroke-dasharray="4 3"><title>{escape(c.get("path", ""))} '
-                     f'(graphic not available via the API)</title></rect>')
-            if c["width"] > 60:
-                o.append(t(name, c["posX"] + c["width"] / 2, c["posY"] + c["height"] / 2, 12, "middle", "#666"))
+            o.append(graphic(c, graphics or {}))
 
     # 2) Connections: ducts, pipes, signal lines
     widths = {"duct": 28, "pipe": 6, "wire": 1.5}
@@ -345,7 +362,8 @@ def render(img, comps=None, dps=None, mark=None, title=""):
             anchor = {"LEFT": "start", "RIGHT": "end"}.get(p.get("horizontal_alignment"), "middle")
             tx = x + {"start": 3, "end": w - 3}.get(anchor, w / 2)
             link = p.get("plantimage_link") if p.get("connection_is_plantimage") == "True" else ""
-            o.append(f'<g>{tipel if not link else "<title>Link to plant image " + escape(link) + "</title>"}'
+            turn = f' transform="rotate({p["rotate"]} {x} {y})"' if p.get("rotate") else ""     # around the top left corner
+            o.append(f'<g{turn}>{tipel if not link else "<title>Link to plant image " + escape(link) + "</title>"}'
                      f'<rect x="{x}" y="{y}" width="{w}" height="{h}" {fill_attr(p.get("fill_color"))}/>'
                      + text_block(p.get("text", ""), tx, y + h / 2, int(p.get("font_size") or 12), anchor,
                          col(p.get("text_color"), "#000")[0], "bold" if "BOLD" in str(p.get("font_style")) else "normal")
@@ -355,7 +373,7 @@ def render(img, comps=None, dps=None, mark=None, title=""):
             bx = label_x(c)
             o.append(f'<g>{tipel}{small_symbol(c)}'
                      f'<rect x="{bx}" y="{y}" width="{tw}" height="20" fill="#fff" stroke="#666"/>'
-                     + t(", ".join(dpids) or "–", bx + tw / 2, y + 10, 11, "middle", "#0b5cad") + "</g>")
+                     + t(", ".join(dpids) or "–", bx + tw / 2, y + 10, fit(dpids, tw - 6), "middle", "#0b5cad") + "</g>")
         elif typ in VALUE_TYPES and p.get("show_mode") == "SYMBOL":
             o.append(f'<g>{tipel}<circle cx="{x + 10}" cy="{y + 10}" r="7" fill="#fff" stroke="#666"/>'
                      + t("●", x + 10, y + 10, 10, "middle", "#666") + "</g>")
@@ -365,8 +383,10 @@ def render(img, comps=None, dps=None, mark=None, title=""):
             icon = {"setpoint": "S", "switch": "H", "timeprogram": "⏱", "actualdigitalvalue": "●"}.get(typ, "")
             o.append(f'<g>{tipel}<rect x="{x}" y="{y}" width="{tw}" height="20" fill="#fff" stroke="#666"/>'
                      + (t(icon, x + 8, y + 10, 10, "middle", "#666") if icon else "")
-                     + t(", ".join(dpids) or "–", x + tw / 2 + (5 if icon else 0), y + 10, 11, "middle", "#0b5cad")
-                     + (t(label, x + tw + 6, y + 10, 12) if label else "") + "</g>")
+                     + (t(label, x + 18, y + 10, min(11, (tw - 70) / (0.55 * len(label))))
+                        + t(", ".join(dpids), x + tw - 4, y + 10, 10, "end", "#0b5cad") if label else
+                        t(", ".join(dpids) or "–", x + tw / 2 + (5 if icon else 0), y + 10, fit(dpids, tw - 20), "middle", "#0b5cad"))
+                     + "</g>")
         else:
             s = symbol(c)
             if s:
