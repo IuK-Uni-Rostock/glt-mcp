@@ -293,6 +293,18 @@ class Security(unittest.TestCase):
         elements = {e.tagName for e in xml.dom.minidom.parseString(svg).getElementsByTagName("*")}
         self.assertNotIn("script", elements)
 
+    def test_svg_geometry(self):
+        """Pipe components occupy 40x40 pixels, T-pieces and valves point upwards in their basic form."""
+        part = lambda typ, **p: q.svg_renderer.symbol({"type": typ, "posX": 100, "posY": 200, "properties": p})
+        self.assertIn("translate(120.0,220.0) rotate(0)", part("pump", direction="RIGHT"))
+        self.assertIn("translate(140.0,240.0) rotate(0)", part("fan", direction="RIGHT"))
+        for typ in ("pipetpiece", "valve"):
+            self.assertIn("translate(120.0,220.0) rotate(0)", part(typ, direction="UP"))
+            self.assertIn("rotate(270)", part(typ, direction="LEFT"))
+        # INPUT: pipe continues in the direction of the arrow, OUTPUT: pipe comes from behind
+        self.assertIn('<rect x="0" y="-3" width="20"', part("pipeend", direction="UP", inout_type="INPUT"))
+        self.assertIn('<rect x="-20" y="-3" width="20"', part("pipeend", direction="UP", inout_type="OUTPUT"))
+
     def test_svg_colours(self):
         self.assertEqual(q.svg_renderer.col("#80FF0000"), ("#FF0000", 0.502))
         self.assertEqual(q.svg_renderer.pts(["1, 2", "-3.5,4"]), "1,2 -3.5,4")

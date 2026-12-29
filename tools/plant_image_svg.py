@@ -21,9 +21,34 @@ import re
 from html import escape
 from pathlib import Path
 
-CELL = 80  # grid size of the components in pixels
+# Sizes of the components in pixels (width, height). The API does not state them; they were derived from
+# the end points of the connected ducts and pipes. Duct components: 80 x 80, pipe components: 40 x 40.
+CELL = 80
+PIPE_CELL = 40
+SIZES = {t: (PIPE_CELL, PIPE_CELL) for t in
+         ("pipeend", "pipetpiece", "pipeintersection", "pipedamper", "pump", "valve", "flapvalve")}
+SIZES.update({"rotaryheatexchanger": (160, 400), "crossplateheatexchanger": (480, 400), "chp": (160, 240),
+              "boiler": (200, 240), "hydraulicseparator_big": (80, 200), "hotwatertank_small_high": (80, 240),
+              "hotwatertank_small_low": (80, 200), "coolingtower": (160, 160), "chillertwoexchanger": (240, 80)})
 
 DIR_ROT = {"RIGHT": 0, "DOWN": 90, "LEFT": 180, "UP": 270, None: 0}
+# Symbols whose basic form points upwards (T-pieces: branch, valves: actuator)
+DIR_ROT_UP = {"UP": 0, "RIGHT": 90, "DOWN": 180, "LEFT": 270, None: 0}
+
+# Large components: connections as (colour property, x, y); a short pipe leads from there into the symbol
+PORTS = {
+    "chp": [("p2", 80, 0), ("p5", 80, 240)],
+    "boiler": [("p1", 100, 0), ("p2", 100, 240)],
+    "hydraulicseparator_big": [("p1", 0, 20), ("p2", 80, 20), ("p3", 0, 180), ("p4", 80, 180)],
+    "hotwatertank_small_high": [("p1", 40, 0), ("p2", 80, 120), ("p3", 40, 240), ("p4", 0, 200), ("p5", 0, 160)],
+    "hotwatertank_small_low": [("p1", 40, 0), ("p3", 40, 200)],
+    "coolingtower": [("p1", 40, 160), ("p2", 120, 160)],
+    "chillertwoexchanger": [("p1", 40, 0), ("p2", 40, 80), ("p3", 200, 0), ("p4", 200, 80)],
+    "heatingcircuit": [("p1", 0, 40), ("p2", 80, 40)],
+    # small heat exchanger: three possible connections per side, numbered clockwise from the top left
+    "heatexchanger_small": [("p1", 20, 0), ("p2", 40, 0), ("p3", 60, 0), ("p4", 80, 20), ("p5", 80, 40), ("p6", 80, 60),
+                            ("p7", 60, 80), ("p8", 40, 80), ("p9", 20, 80), ("p10", 0, 60), ("p11", 0, 40), ("p12", 0, 20)],
+}
 
 
 HEX_COLOUR = re.compile(r"#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})")
@@ -79,15 +104,57 @@ def t(text, x, y, size=12, anchor="start", color="#000", weight="normal", extra=
             f'font-weight="{weight}" dominant-baseline="central" {extra}>{escape(str(text))}</text>')
 
 
-def symbol(c):
-    """Simplified symbol of a component in the 80x80 grid, drawn around the centre of the cell."""
+def text_block(text, x, y, size=12, anchor="start", color="#000", weight="normal"):
+    """Text with line breaks, vertically centred on y."""
+    rows = str(text).splitlines() or [""]
+    step = size * 1.2
+    return "".join(t(r.strip(), x, round(y + (i - (len(rows) - 1) / 2) * step, 1), size, anchor, color, weight)
+                   for i, r in enumerate(rows))
+
+
+def size(c):
+    return SIZES.get(c["type"], (CELL, CELL))
+
+
+def port_symbol(c):
+    """Large components and heat exchangers: outline with short pipes to the connections."""
     typ, p = c["type"], c.get("properties", {})
-    x, y = c["posX"], c["posY"]
-    cx, cy = x + CELL / 2, y + CELL / 2
-    rot = DIR_ROT.get(p.get("direction"), 0)
-    d1 = col(p.get("d1") or p.get("p1"), "#999")[0]
-    g = lambda inner: f'<g transform="translate({cx},{cy}) rotate({rot})">{inner}</g>'
-    duct = f'<rect x="-40" y="-14" width="80" height="28" fill="{d1}" stroke="#555" stroke-width="1"/>'
+    x, y, (w, h) = c["posX"], c["posY"], size(c)
+    m = 16 if typ == "heatexchanger_small" else 12
+    out = []
+    for key, px, py in PORTS[typ]:
+        if not p.get(key):
+            continue
+        ex = m if px == 0 else w - m if px == w else px
+        ey = m if py == 0 else h - m if py == h else py
+        out.append(f'<line x1="{x + px}" y1="{y + py}" x2="{x + ex}" y2="{y + ey}" '
+                   f'stroke="{col(p.get(key), "#999")[0]}" stroke-width="6" stroke-linecap="square"/>')
+    rx = 20 if typ.startswith(("hotwatertank", "hydraulicseparator")) else 0
+    out.append(f'<rect x="{x + m}" y="{y + m}" width="{w - 2 * m}" height="{h - 2 * m}" rx="{rx}" '
+               f'fill="#eee" stroke="#000" stroke-width="2"/>')
+    if typ == "heatexchanger_small":
+        out.append(f'<line x1="{x + m}" y1="{y + h - m}" x2="{x + w - m}" y2="{y + m}" stroke="#000" stroke-width="2"/>')
+    elif typ == "heatingcircuit":
+        out.append(f'<path d="M{x + 28},{y + 24} V{y + 56} M{x + 36},{y + 24} V{y + 56} M{x + 44},{y + 24} V{y + 56} '
+                   f'M{x + 52},{y + 24} V{y + 56}" stroke="#000" stroke-width="2"/>')
+    return "".join(out)
+
+
+def symbol(c):
+    """Simplified symbol of a component, drawn around the centre of its cell."""
+    typ, p = c["type"], c.get("properties", {})
+    x, y, (w, h) = c["posX"], c["posY"], size(c)
+    cx, cy = x + w / 2, y + h / 2
+    rot, rot_up = DIR_ROT.get(p.get("direction"), 0), DIR_ROT_UP.get(p.get("direction"), 0)
+    colour = lambda key, default="#999": col(p.get(key), default)[0]
+    d1, d2 = colour("d1"), col(p.get("d2") or p.get("d1"), "#999")[0]
+    p1, p2 = colour("p1"), col(p.get("p2") or p.get("p1"), "#999")[0]
+    p3 = col(p.get("p3") or p.get("p1"), "#999")[0]
+    g = lambda inner, r=rot: f'<g transform="translate({cx},{cy}) rotate({r})">{inner}</g>'
+    duct = f'<rect x="-40" y="-14" width="80" height="28" fill="{d1}"/>'
+    pipe = f'<rect x="-20" y="-3" width="40" height="6" fill="{p1}"/>'
+    if typ in PORTS:
+        return port_symbol(c)
     if typ == "fan":
         return g(duct + '<circle r="26" fill="#fff" stroke="#000" stroke-width="2"/>'
                  '<path d="M-14,-18 L20,0 L-14,18 Z" fill="none" stroke="#000" stroke-width="2"/>')
@@ -95,55 +162,79 @@ def symbol(c):
         return g(duct + '<line x1="-12" y1="16" x2="12" y2="-16" stroke="#000" stroke-width="3"/>'
                  '<circle r="3" fill="#000"/>')
     if typ == "pipedamper":
-        return g('<rect x="-30" y="-10" width="60" height="20" fill="#eee" stroke="#000" stroke-width="1.5"/>'
-                 '<line x1="-10" y1="10" x2="10" y2="-10" stroke="#000" stroke-width="3"/>')
-    if typ == "airregister":
+        return g(pipe + '<rect x="-12" y="-10" width="24" height="20" fill="#eee" stroke="#000" stroke-width="1.5"/>'
+                 '<line x1="-8" y1="10" x2="8" y2="-10" stroke="#000" stroke-width="3"/>')
+    if typ == "flapvalve":
+        return g(pipe + '<rect x="0" y="-3" width="20" height="6" fill="%s"/>'
+                 '<path d="M-10,-10 L10,0 L-10,10 Z" fill="#fff" stroke="#000" stroke-width="2"/>'
+                 '<line x1="10" y1="-10" x2="10" y2="10" stroke="#000" stroke-width="2"/>' % p2)
+    if typ == "airregister":                # pipe connections at the bottom, independent of the direction
         rc = {"HEATING": "#e53935", "COOLING": "#1e88e5"}.get(p.get("register_type"), "#888")
-        return g(duct + f'<rect x="-22" y="-26" width="44" height="52" fill="#fff" stroke="{rc}" stroke-width="2.5"/>'
-                 f'<line x1="-22" y1="26" x2="22" y2="-26" stroke="{rc}" stroke-width="2.5"/>')
+        pipes = "".join(f'<line x1="{px}" y1="24" x2="{px}" y2="40" stroke="{c_}" stroke-width="6"/>'
+                        for px, c_ in ((-20, p1), (20, p2)) if p.get("p1"))
+        return g(pipes, 0) + g(duct + f'<rect x="0" y="-14" width="40" height="28" fill="{d2}"/>'
+                 f'<rect x="-26" y="-26" width="52" height="52" fill="#fff" stroke="{rc}" stroke-width="2.5"/>'
+                 f'<line x1="-26" y1="26" x2="26" y2="-26" stroke="{rc}" stroke-width="2.5"/>')
     if typ == "airfilter":
         return g(duct + '<rect x="-14" y="-26" width="28" height="52" fill="#fff" stroke="#000" stroke-width="2"/>'
                  '<path d="M-14,-26 L0,0 L-14,26 M14,-26 L0,0 L14,26" fill="none" stroke="#000"/>')
-    if typ == "rotaryheatexchanger":
-        return g(duct + '<circle r="26" fill="#fff" stroke="#000" stroke-width="2"/>'
-                 '<line x1="-26" y1="0" x2="26" y2="0" stroke="#000" stroke-width="2"/>')
-    if typ == "valve":
-        three = p.get("valve_type") == "THREE_WAY"
-        s = ('<path d="M-22,-14 L0,0 L-22,14 Z M22,-14 L0,0 L22,14 Z" fill="#fff" stroke="#000" stroke-width="2"/>')
-        if three:
-            s += '<path d="M-14,22 L0,0 L14,22 Z" fill="#000" stroke="#000" stroke-width="2"/>'
-        s += '<line x1="0" y1="0" x2="0" y2="-24" stroke="#000" stroke-width="2"/><rect x="-8" y="-32" width="16" height="8" fill="#fff" stroke="#000"/>'
-        return g(s)
+    if typ == "humidifier":
+        return g(duct + '<rect x="-20" y="-26" width="40" height="52" fill="#fff" stroke="#000" stroke-width="2"/>'
+                 '<path d="M-10,-14 V14 M0,-14 V14 M10,-14 V14" stroke="#1e88e5" stroke-width="2" stroke-dasharray="4 4"/>')
+    if typ in ("rotaryheatexchanger", "crossplateheatexchanger"):    # connects two ducts, 320 px apart
+        ducts = "".join(f'<rect x="{x + dx}" y="{y + dy - 14}" width="{w / 2}" height="28" fill="{colour(key)}"/>'
+                        for key, dx, dy in (("d1", 0, 40), ("d2", w / 2, 40), ("d3", 0, 360), ("d4", w / 2, 360)))
+        if typ == "rotaryheatexchanger":
+            return ducts + (f'<rect x="{cx - 22}" y="{y + 12}" width="44" height="376" rx="8" fill="#fff" stroke="#000" '
+                            f'stroke-width="2"/><line x1="{cx - 22}" y1="{cy}" x2="{cx + 22}" y2="{cy}" stroke="#000" stroke-width="2"/>')
+        return ducts + (f'<rect x="{x + 40}" y="{y + 12}" width="400" height="376" fill="#fff" stroke="#000" stroke-width="2"/>'
+                        f'<path d="M{x + 40},{y + 12} L{x + 440},{y + 388} M{x + 440},{y + 12} L{x + 40},{y + 388}" '
+                        f'stroke="#000" stroke-width="2"/>')
+    if typ == "valve":                      # basic form: pipe horizontal, actuator at the top, third way at the bottom
+        s = pipe + '<path d="M-14,-9 L0,0 L-14,9 Z M14,-9 L0,0 L14,9 Z" fill="#fff" stroke="#000" stroke-width="2"/>'
+        if p.get("valve_type") == "THREE_WAY":
+            s += (f'<rect x="-3" y="10" width="6" height="10" fill="{p3}"/>'
+                  '<path d="M-9,14 L0,0 L9,14 Z" fill="#000" stroke="#000" stroke-width="2"/>')
+        s += ('<line x1="0" y1="0" x2="0" y2="-13" stroke="#000" stroke-width="2"/>'
+              '<rect x="-6" y="-20" width="12" height="7" fill="#fff" stroke="#000"/>')
+        return g(s, rot_up)
     if typ == "pump":
-        return g('<circle r="22" fill="#fff" stroke="#000" stroke-width="2"/>'
-                 '<path d="M-10,-19 L20,0 L-10,19" fill="none" stroke="#000" stroke-width="2"/>')
-    if typ in ("ducttpiece",):
-        return g('<rect x="-40" y="-14" width="80" height="28" fill="%s"/><rect x="-14" y="-40" width="28" height="54" fill="%s"/>' % (d1, d1))
-    if typ in ("pipetpiece",):
-        return g(f'<rect x="-40" y="-3" width="80" height="6" fill="{d1}"/><rect x="-3" y="-40" width="6" height="43" fill="{d1}"/>')
+        return g(pipe + '<circle r="16" fill="#fff" stroke="#000" stroke-width="2"/>'
+                 '<path d="M-7,-14 L15,0 L-7,14" fill="none" stroke="#000" stroke-width="2"/>')
+    if typ == "ducttpiece":
+        return g(f'<rect x="-14" y="-40" width="28" height="40" fill="{d2}"/>' + duct, rot_up)
+    if typ == "pipetpiece":
+        return g(f'<rect x="-3" y="-20" width="6" height="20" fill="{p2}"/>' + pipe, rot_up)
+    if typ == "pipeintersection":           # two pipes crossing without a connection
+        return g(f'<rect x="-20" y="-3" width="40" height="6" fill="{p2}"/>'
+                 f'<rect x="-3" y="-20" width="6" height="40" fill="{p1}"/>', 0)
+    # Ends: the arrow shows the direction of flow; INPUT continues in this direction, OUTPUT comes from behind
     if typ == "ductend":
         inp = p.get("inout_type") == "INPUT"
-        arrow = "M-30,-10 L-6,0 L-30,10" if inp else "M10,-10 L34,0 L10,10"
-        return g(f'<rect x="-10" y="-14" width="50" height="28" fill="{d1}"/><path d="{arrow}" fill="none" stroke="#000" stroke-width="3"/>')
+        return g(f'<rect x="{-10 if inp else -40}" y="-14" width="50" height="28" fill="{d1}"/>'
+                 f'<path d="{"M-26,-14 L-4,0 L-26,14" if inp else "M4,-14 L26,0 L4,14"}" fill="none" stroke="#000" stroke-width="3"/>')
     if typ == "pipeend":
-        return g(f'<rect x="0" y="-3" width="40" height="6" fill="{d1}"/><path d="M-6,-10 L6,0 L-6,10" fill="none" stroke="#000" stroke-width="2"/>')
+        inp = p.get("inout_type") == "INPUT"
+        return g(f'<rect x="{0 if inp else -20}" y="-3" width="20" height="6" fill="{p1}"/>'
+                 '<path d="M-6,-10 L6,0 L-6,10" fill="none" stroke="#000" stroke-width="2"/>')
     return ""
 
 
 def small_symbol(c):
     """Sensors, guards: small symbol at posX/posY (approx. 20x20).
-    Letters as in German plant diagrams: T temperature, F humidity, P pressure, Q CO2, W guard."""
+    Letters as in German plant diagrams: T temperature, F humidity, P pressure, Q air quality, W guard, Z meter."""
     p = c.get("properties", {})
     x, y = c["posX"] + 10, c["posY"] + 10
-    letter = {"TEMP": "T", "HUMIDITY": "F", "PRESSURE": "P", "CO2": "Q"}.get(p.get("sensor_type"), "")
+    letter = {"TEMP": "T", "HUM": "F", "PRES": "P", "AIRQ": "Q"}.get(p.get("sensor_type"), "")
+    letter = "Z" if c["type"] == "meter" else letter
     if c["type"] == "guardian":
         return (f'<rect x="{x - 10}" y="{y - 10}" width="20" height="20" fill="#fff" stroke="#000" stroke-width="1.5"/>'
                 + t("W", x, y, 11, "middle"))
     return f'<circle cx="{x}" cy="{y}" r="10" fill="#fff" stroke="#000" stroke-width="1.5"/>' + t(letter, x, y, 11, "middle")
 
 
-VALUE_TYPES = {"actualvalue", "actualdigitalvalue", "setpoint", "switch", "timeprogram"}
-SMALL_TYPES = {"sensor", "guardian"}
+VALUE_TYPES = {"sensorlabel", "actualvalue", "actualdigitalvalue", "setpoint", "switch", "timeprogram"}
+SMALL_TYPES = {"sensor", "guardian", "meter"}
 
 
 def render(img, comps=None, dps=None, mark=None, title=""):
@@ -203,7 +294,7 @@ def render(img, comps=None, dps=None, mark=None, title=""):
             link = p.get("plantimage_link") if p.get("connection_is_plantimage") == "True" else ""
             o.append(f'<g>{tipel if not link else "<title>Link to plant image " + escape(link) + "</title>"}'
                      f'<rect x="{x}" y="{y}" width="{w}" height="{h}" {fill_attr(p.get("fill_color"))}/>'
-                     + t(p.get("text", ""), tx, y + h / 2, int(p.get("font_size") or 12), anchor,
+                     + text_block(p.get("text", ""), tx, y + h / 2, int(p.get("font_size") or 12), anchor,
                          col(p.get("text_color"), "#000")[0], "bold" if "BOLD" in str(p.get("font_style")) else "normal")
                      + "</g>")
         elif typ in SMALL_TYPES:
@@ -229,17 +320,24 @@ def render(img, comps=None, dps=None, mark=None, title=""):
                 o.append(f"<g>{tipel}{s}</g>")
             ta = c.get("textarea")
             if ta and dpids:
-                tw = ta.get("properties", {}).get("textarea_width", 80)
-                o.append(f'<g>{tipel}<rect x="{ta["posX"]}" y="{ta["posY"]}" width="{tw}" height="{18 * len(dpids)}" '
+                tw, th = ta.get("properties", {}).get("textarea_width", 80), 18 * len(dpids)
+                (w, h), tx, ty = size(c), ta["posX"], ta["posY"]
+                # The list is often longer than in the original: it must not cover its own symbol
+                if w <= CELL and tx < x + w and tx + tw > x and ty < y + h and ty + th > y:
+                    ty = max(0, y - th - 4)
+                o.append(f'<g>{tipel}<rect x="{tx}" y="{ty}" width="{tw}" height="{th}" '
                          f'fill="#fff" fill-opacity="0.85" stroke="#999"/>'
-                         + "".join(t(d, ta["posX"] + tw / 2, ta["posY"] + 9 + 18 * i, 10.5, "middle", "#0b5cad")
+                         + "".join(t(d, tx + tw / 2, ty + 9 + 18 * i, 10.5, "middle", "#0b5cad")
                                    for i, d in enumerate(dpids)) + "</g>")
 
     # 4) Highlighting
     if marked:
         mx, my = marked["posX"] + 10, marked["posY"] + 10
         if marked["type"] not in SMALL_TYPES:
-            mx, my = marked["posX"] + CELL / 2, marked["posY"] + CELL / 2
+            w, h = size(marked)
+            if marked["type"] in VALUE_TYPES:
+                w, h = marked.get("properties", {}).get("text_width") or 80, 20
+            mx, my = marked["posX"] + w / 2, marked["posY"] + h / 2
         e = next((e for e in comps[marked["id"]] if e["dpid"] == mark), {})
         txt = f'{mark}: {dps.get(mark, {}).get("bms_text") or e.get("bms_text") or ""}'.strip()
         o.append(f'<circle cx="{mx}" cy="{my}" r="34" fill="none" stroke="#d1242f" stroke-width="6"/>'
