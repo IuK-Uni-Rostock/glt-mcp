@@ -29,7 +29,7 @@ SIZES = {t: (PIPE_CELL, PIPE_CELL) for t in
          ("pipeend", "pipetpiece", "pipeintersection", "pipedamper", "pump", "valve", "flapvalve")}
 SIZES.update({"rotaryheatexchanger": (160, 400), "crossplateheatexchanger": (480, 400), "chp": (160, 240),
               "boiler": (200, 240), "hydraulicseparator_big": (80, 200), "hotwatertank_small_high": (80, 240),
-              "hotwatertank_small_low": (80, 200), "coolingtower": (160, 160), "chillertwoexchanger": (240, 80)})
+              "hotwatertank_small_low": (80, 200), "coolingtower": (160, 160), "chillertwoexchanger": (240, 80), "compressor": (160, 80)})
 
 DIR_ROT = {"RIGHT": 0, "DOWN": 90, "LEFT": 180, "UP": 270, None: 0}
 # Symbols whose basic form points upwards (T-pieces: branch, valves: actuator)
@@ -125,6 +125,7 @@ def port_symbol(c):
     for key, px, py in PORTS[typ]:
         if not p.get(key):
             continue
+        px = w - px if p.get("direction") == "LEFT" else px     # LEFT is the mirrored form
         ex = m if px == 0 else w - m if px == w else px
         ey = m if py == 0 else h - m if py == h else py
         out.append(f'<line x1="{x + px}" y1="{y + py}" x2="{x + ex}" y2="{y + ey}" '
@@ -161,6 +162,22 @@ def symbol(c):
     if typ == "channeldamper":
         return g(duct + '<line x1="-12" y1="16" x2="12" y2="-16" stroke="#000" stroke-width="3"/>'
                  '<circle r="3" fill="#000"/>')
+    if typ == "volumeflowcontroller":
+        return g(duct + '<rect x="-24" y="-20" width="48" height="40" fill="#fff" stroke="#000" stroke-width="2"/>'
+                 '<line x1="-12" y1="14" x2="12" y2="-14" stroke="#000" stroke-width="3"/>') + t("V", cx - 14, cy - 10, 11, "middle")
+    if typ == "ductintersection":           # two ducts crossing without a connection
+        return g(f'<rect x="-40" y="-14" width="80" height="28" fill="{d2}"/>'
+                 f'<rect x="-14" y="-40" width="28" height="80" fill="{d1}"/>', 0)
+    if typ == "twinpump":
+        one = ('<circle cy="{0}" r="15" fill="#fff" stroke="#000" stroke-width="2"/>'
+               '<path d="M-7,{1} L14,{0} L-7,{2}" fill="none" stroke="#000" stroke-width="2"/>')
+        return g(f'<rect x="-40" y="-3" width="80" height="6" fill="{p1}"/>' + one.format(-16, -29, -3) + one.format(16, 3, 29))
+    if typ == "compressor":
+        return (f'<rect x="{x + 4}" y="{y + 4}" width="{w - 8}" height="{h - 8}" fill="#eee" stroke="#000" stroke-width="2"/>'
+                + t("Compressor", cx, cy, 14, "middle"))
+    if typ == "universalcomponent":         # freely chosen graphic, not available via the API
+        uw, uh = p.get("text_width") or 40, p.get("text_height") or 40
+        return f'<rect x="{x}" y="{y}" width="{uw}" height="{uh}" fill="#d8d8d8" stroke="#999" stroke-dasharray="4 3"/>'
     if typ == "pipedamper":
         return g(pipe + '<rect x="-12" y="-10" width="24" height="20" fill="#eee" stroke="#000" stroke-width="1.5"/>'
                  '<line x1="-8" y1="10" x2="8" y2="-10" stroke="#000" stroke-width="3"/>')
@@ -237,6 +254,41 @@ VALUE_TYPES = {"sensorlabel", "actualvalue", "actualdigitalvalue", "setpoint", "
 SMALL_TYPES = {"sensor", "guardian", "meter"}
 
 
+def value_width(p):
+    """Width of a value field; as a pure status symbol it is only as large as the symbol."""
+    return 20 if p.get("show_mode") == "SYMBOL" else p.get("text_width") or 80
+
+
+def label_x(c):
+    """Left edge of the label of a sensor, guard or meter. `alignment` is the side of the symbol, not of the label."""
+    p, x = c.get("properties", {}), c["posX"]
+    return x - (p.get("text_width") or 80) if p.get("alignment") == "RIGHT" else x + 20
+
+
+def boxes(c):
+    """Areas (x, y, width, height) that a component occupies and that a data point list must not cover."""
+    typ, p, x, y = c["type"], c.get("properties", {}), c["posX"], c["posY"]
+    if typ == "statictext":
+        return [(x, y, p.get("text_width") or 100, p.get("text_height") or 20)] if str(p.get("text") or "").strip() else []
+    if typ in SMALL_TYPES:
+        return [(x, y, 20, 20), (label_x(c), y, p.get("text_width") or 80, 20)]
+    if typ in VALUE_TYPES:
+        return [(x, y, value_width(p), 20)]
+    w, h = size(c)
+    m = 12 if min(w, h) >= CELL else 4      # the symbols do not fill their cell completely
+    return [(x + m, y + m, w - 2 * m, h - 2 * m)] if symbol(c) else []
+
+
+def free_place(x, y, w, h, taken, max_x, max_y, reach=200, step=10):
+    """Nearest position to (x, y) at which the area w x h covers nothing; without one, (x, y) itself."""
+    def free(px, py):
+        return (0 <= px <= max_x - w and 0 <= py <= max_y - h and
+                not any(px < bx + bw and px + w > bx and py < by + bh and py + h > by for bx, by, bw, bh in taken))
+    moves = sorted(((dx, dy) for dx in range(-reach, reach + 1, step) for dy in range(-reach, reach + 1, step)),
+                   key=lambda m: (abs(m[0]) + abs(m[1]), m[0] != 0, m[1] > 0))
+    return next(((x + dx, y + dy) for dx, dy in moves if free(x + dx, y + dy)), (x, y))
+
+
 def render(img, comps=None, dps=None, mark=None, title=""):
     img, comps, dps = clean(img), comps or {}, dps or {}
     W, H = img["width"], img["height"]
@@ -276,8 +328,9 @@ def render(img, comps=None, dps=None, mark=None, title=""):
                      f'stroke-width="{w}" stroke-linecap="square"{dash}/>')
 
     # 3) Components
-    marked = None
-    for c in img.get("components", []):
+    marked, lists = None, []
+    # Texts first: their background must not cover values
+    for c in sorted(img.get("components", []), key=lambda c: c["type"] != "statictext"):
         typ, p = c["type"], c.get("properties", {})
         ids = comps.get(c["id"]) if isinstance(comps.get(c["id"]), list) else []
         dpids = [e["dpid"] for e in ids]
@@ -299,15 +352,15 @@ def render(img, comps=None, dps=None, mark=None, title=""):
                      + "</g>")
         elif typ in SMALL_TYPES:
             tw = p.get("text_width", 80)
-            left = p.get("alignment") == "LEFT"
-            bx = x - tw - 4 if left else x + 24
-            if bx < 0:                      # at the left edge: label to the right of the symbol
-                bx = x + 24
+            bx = label_x(c)
             o.append(f'<g>{tipel}{small_symbol(c)}'
                      f'<rect x="{bx}" y="{y}" width="{tw}" height="20" fill="#fff" stroke="#666"/>'
                      + t(", ".join(dpids) or "–", bx + tw / 2, y + 10, 11, "middle", "#0b5cad") + "</g>")
+        elif typ in VALUE_TYPES and p.get("show_mode") == "SYMBOL":
+            o.append(f'<g>{tipel}<circle cx="{x + 10}" cy="{y + 10}" r="7" fill="#fff" stroke="#666"/>'
+                     + t("●", x + 10, y + 10, 10, "middle", "#666") + "</g>")
         elif typ in VALUE_TYPES:
-            tw = p.get("text_width", 80)
+            tw = value_width(p)
             label = p.get("label_text", "")
             icon = {"setpoint": "S", "switch": "H", "timeprogram": "⏱", "actualdigitalvalue": "●"}.get(typ, "")
             o.append(f'<g>{tipel}<rect x="{x}" y="{y}" width="{tw}" height="20" fill="#fff" stroke="#666"/>'
@@ -320,15 +373,18 @@ def render(img, comps=None, dps=None, mark=None, title=""):
                 o.append(f"<g>{tipel}{s}</g>")
             ta = c.get("textarea")
             if ta and dpids:
-                tw, th = ta.get("properties", {}).get("textarea_width", 80), 18 * len(dpids)
-                (w, h), tx, ty = size(c), ta["posX"], ta["posY"]
-                # The list is often longer than in the original: it must not cover its own symbol
-                if w <= CELL and tx < x + w and tx + tw > x and ty < y + h and ty + th > y:
-                    ty = max(0, y - th - 4)
-                o.append(f'<g>{tipel}<rect x="{tx}" y="{ty}" width="{tw}" height="{th}" '
-                         f'fill="#fff" fill-opacity="0.85" stroke="#999"/>'
-                         + "".join(t(d, tx + tw / 2, ty + 9 + 18 * i, 10.5, "middle", "#0b5cad")
-                                   for i, d in enumerate(dpids)) + "</g>")
+                lists.append((c, ta, dpids, tipel))
+
+    # Data point lists last: they are often longer than in the original and move aside for everything else
+    taken = [b for c in img.get("components", []) for b in boxes(c)]
+    for c, ta, dpids, tipel in lists:
+        tw, th = ta.get("properties", {}).get("textarea_width") or 80, 18 * len(dpids)
+        tx, ty = free_place(ta["posX"], ta["posY"], tw, th, taken, W, H)
+        taken.append((tx, ty, tw, th))
+        o.append(f'<g>{tipel}<rect x="{tx}" y="{ty}" width="{tw}" height="{th}" '
+                 f'fill="#fff" fill-opacity="0.85" stroke="#999"/>'
+                 + "".join(t(d, tx + tw / 2, ty + 9 + 18 * i, 10.5, "middle", "#0b5cad")
+                           for i, d in enumerate(dpids)) + "</g>")
 
     # 4) Highlighting
     if marked:
@@ -336,7 +392,7 @@ def render(img, comps=None, dps=None, mark=None, title=""):
         if marked["type"] not in SMALL_TYPES:
             w, h = size(marked)
             if marked["type"] in VALUE_TYPES:
-                w, h = marked.get("properties", {}).get("text_width") or 80, 20
+                w, h = value_width(marked.get("properties", {})), 20
             mx, my = marked["posX"] + w / 2, marked["posY"] + h / 2
         e = next((e for e in comps[marked["id"]] if e["dpid"] == mark), {})
         txt = f'{mark}: {dps.get(mark, {}).get("bms_text") or e.get("bms_text") or ""}'.strip()

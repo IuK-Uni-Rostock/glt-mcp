@@ -293,6 +293,17 @@ class Security(unittest.TestCase):
         elements = {e.tagName for e in xml.dom.minidom.parseString(svg).getElementsByTagName("*")}
         self.assertNotIn("script", elements)
 
+    def test_svg_labels(self):
+        """Labels sit opposite the symbol, status symbols stay small, data point lists cover nothing."""
+        r = q.svg_renderer
+        part = lambda typ, x=100, **p: {"type": typ, "id": typ, "posX": x, "posY": 200, "properties": p}
+        self.assertEqual(r.label_x(part("sensor", alignment="LEFT", text_width=80)), 120)
+        self.assertEqual(r.label_x(part("sensor", alignment="RIGHT", text_width=80)), 20)
+        self.assertEqual(r.boxes(part("actualdigitalvalue", show_mode="SYMBOL")), [(100, 200, 20, 20)])
+        self.assertEqual(r.free_place(50, 50, 80, 20, [], 500, 500), (50, 50))
+        x, y = r.free_place(50, 50, 80, 20, [(60, 55, 80, 20)], 500, 500)
+        self.assertTrue(x + 80 <= 60 or x >= 140 or y + 20 <= 55 or y >= 75)
+
     def test_svg_geometry(self):
         """Pipe components occupy 40x40 pixels, T-pieces and valves point upwards in their basic form."""
         part = lambda typ, **p: q.svg_renderer.symbol({"type": typ, "posX": 100, "posY": 200, "properties": p})
