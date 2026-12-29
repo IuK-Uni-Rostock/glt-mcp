@@ -238,10 +238,10 @@ def symbol(c):
 
 
 def small_symbol(c):
-    """Sensors, guards: small symbol at posX/posY (approx. 20x20).
+    """Sensors, guards: small symbol (approx. 20x20) beside the label.
     Letters as in German plant diagrams: T temperature, F humidity, P pressure, Q air quality, W guard, Z meter."""
     p = c.get("properties", {})
-    x, y = c["posX"] + 10, c["posY"] + 10
+    x, y = symbol_x(c) + 10, c["posY"] + 10
     letter = {"TEMP": "T", "HUM": "F", "PRES": "P", "AIRQ": "Q"}.get(p.get("sensor_type"), "")
     letter = "Z" if c["type"] == "meter" else letter
     if c["type"] == "guardian":
@@ -266,8 +266,13 @@ def value_width(p):
 
 def label_x(c):
     """Left edge of the label of a sensor, guard or meter. `alignment` is the side of the symbol, not of the label."""
-    p, x = c.get("properties", {}), c["posX"]
-    return x - (p.get("text_width") or 80) if p.get("alignment") == "RIGHT" else x + 20
+    return c["posX"] if c.get("properties", {}).get("alignment") == "RIGHT" else c["posX"] + 20
+
+
+def symbol_x(c):
+    """Left edge of the symbol: posX is the left edge of symbol and label together."""
+    p = c.get("properties", {})
+    return c["posX"] + (p.get("text_width") or 80) if p.get("alignment") == "RIGHT" else c["posX"]
 
 
 def boxes(c):
@@ -278,7 +283,7 @@ def boxes(c):
         x, y, w, h = {90: (x - h, y, h, w), -90: (x, y - w, h, w)}.get(p.get("rotate"), (x, y, w, h))
         return [(x, y, w, h)] if str(p.get("text") or "").strip() else []
     if typ in SMALL_TYPES:
-        return [(x, y, 20, 20), (label_x(c), y, p.get("text_width") or 80, 20)]
+        return [(symbol_x(c), y, 20, 20), (label_x(c), y, p.get("text_width") or 80, 20)]
     if typ in VALUE_TYPES:
         return [(x, y, value_width(p), 20)]
     w, h = size(c)
@@ -408,7 +413,7 @@ def render(img, comps=None, dps=None, mark=None, title="", graphics=None):
 
     # 4) Highlighting
     if marked:
-        mx, my = marked["posX"] + 10, marked["posY"] + 10
+        mx, my = (symbol_x(marked) if marked["type"] in SMALL_TYPES else marked["posX"]) + 10, marked["posY"] + 10
         if marked["type"] not in SMALL_TYPES:
             w, h = size(marked)
             if marked["type"] in VALUE_TYPES:

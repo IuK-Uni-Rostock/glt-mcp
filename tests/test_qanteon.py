@@ -325,7 +325,9 @@ class Security(unittest.TestCase):
         r = q.svg_renderer
         part = lambda typ, x=100, **p: {"type": typ, "id": typ, "posX": x, "posY": 200, "properties": p}
         self.assertEqual(r.label_x(part("sensor", alignment="LEFT", text_width=80)), 120)
-        self.assertEqual(r.label_x(part("sensor", alignment="RIGHT", text_width=80)), 20)
+        self.assertEqual(r.symbol_x(part("sensor", alignment="LEFT", text_width=80)), 100)
+        self.assertEqual(r.label_x(part("sensor", alignment="RIGHT", text_width=80)), 100)
+        self.assertEqual(r.symbol_x(part("sensor", alignment="RIGHT", text_width=80)), 180)
         self.assertEqual(r.boxes(part("actualdigitalvalue", show_mode="SYMBOL")), [(100, 200, 20, 20)])
         turned = lambda a: r.boxes(part("statictext", text="Control", text_width=140, text_height=20, rotate=a))
         self.assertEqual(turned(-90), [(100, 60, 20, 140)])
