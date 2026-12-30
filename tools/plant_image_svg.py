@@ -29,7 +29,9 @@ SIZES = {t: (PIPE_CELL, PIPE_CELL) for t in
          ("pipeend", "pipetpiece", "pipeintersection", "pipedamper", "pump", "valve", "flapvalve")}
 SIZES.update({"rotaryheatexchanger": (160, 400), "crossplateheatexchanger": (480, 400), "chp": (160, 240),
               "boiler": (200, 240), "hydraulicseparator_big": (80, 200), "hotwatertank_small_high": (80, 240),
-              "hotwatertank_small_low": (80, 200), "coolingtower": (160, 160), "chillertwoexchanger": (240, 80), "compressor": (160, 80)})
+              "hotwatertank_small_low": (80, 200), "coolingtower": (160, 160), "chillertwoexchanger": (240, 80), "compressor": (160, 80),
+              "storagetank": (160, 320), "hotwatertank_wide_high": (160, 240), "chilleroneexchanger": (160, 80),
+              "exhaustheatexchanger": (40, 80), "aircurtain1reg": (80, 160), "heatingcurve": (280, 200)})
 
 DIR_ROT = {"RIGHT": 0, "DOWN": 90, "LEFT": 180, "UP": 270, None: 0}
 # Symbols whose basic form points upwards (T-pieces: branch, valves: actuator)
@@ -44,6 +46,10 @@ PORTS = {
     "hotwatertank_small_low": [("p1", 40, 0), ("p3", 40, 200)],
     "coolingtower": [("p1", 40, 160), ("p2", 120, 160)],
     "chillertwoexchanger": [("p1", 40, 0), ("p2", 40, 80), ("p3", 200, 0), ("p4", 200, 80)],
+    "chilleroneexchanger": [("p1", 140, 0), ("p2", 140, 80)],
+    "storagetank": [("p1", 40, 0), ("p3", 120, 0), ("p4", 160, 60), ("p7", 160, 260), ("p9", 80, 320), ("p11", 0, 260),
+                    ("p13", 0, 100), ("p14", 0, 60), ("p15", 160, 40), ("p16", 160, 80), ("p24", 0, 280), ("p26", 0, 200)],
+    "hotwatertank_wide_high": [],           # positions of the connections not known yet
     "heatingcircuit": [("p1", 0, 40), ("p2", 80, 40)],
     # small heat exchanger: three possible connections per side, numbered clockwise from the top left
     "heatexchanger_small": [("p1", 20, 0), ("p2", 40, 0), ("p3", 60, 0), ("p4", 80, 20), ("p5", 80, 40), ("p6", 80, 60),
@@ -130,7 +136,7 @@ def port_symbol(c):
         ey = m if py == 0 else h - m if py == h else py
         out.append(f'<line x1="{x + px}" y1="{y + py}" x2="{x + ex}" y2="{y + ey}" '
                    f'stroke="{col(p.get(key), "#999")[0]}" stroke-width="6" stroke-linecap="square"/>')
-    rx = 20 if typ.startswith(("hotwatertank", "hydraulicseparator")) else 0
+    rx = 20 if typ.startswith(("hotwatertank", "hydraulicseparator", "storagetank")) else 0
     out.append(f'<rect x="{x + m}" y="{y + m}" width="{w - 2 * m}" height="{h - 2 * m}" rx="{rx}" '
                f'fill="#eee" stroke="#000" stroke-width="2"/>')
     if typ == "heatexchanger_small":
@@ -175,6 +181,26 @@ def symbol(c):
     if typ == "compressor":
         return (f'<rect x="{x + 4}" y="{y + 4}" width="{w - 8}" height="{h - 8}" fill="#eee" stroke="#000" stroke-width="2"/>'
                 + t("Compressor", cx, cy, 14, "middle"))
+    if typ == "exhaustheatexchanger":       # two pipes, 40 px apart; LEFT is turned by 180 degrees
+        return g(f'<rect x="-20" y="-23" width="40" height="6" fill="{p1}"/><rect x="-20" y="17" width="40" height="6" fill="{p2}"/>'
+                 '<rect x="-13" y="-34" width="26" height="68" fill="#eee" stroke="#000" stroke-width="2"/>'
+                 '<line x1="-13" y1="34" x2="13" y2="-34" stroke="#000" stroke-width="2"/>')
+    if typ == "aircurtain1reg":             # fan with coil (also cooling towers); basic form DOWN, UP is turned by 180 degrees
+        rc = {"HEATING": "#e53935", "COOLING": "#1e88e5"}.get(p.get("register_type"), "#555")
+        stubs = "".join(f'<rect x="{px}" y="{py - 3}" width="14" height="6" fill="{colour(key)}"/>'
+                        for key, px, py in (("p1", -40, 0), ("p2", -40, 40), ("p3", 26, 0), ("p4", 26, 40)) if p.get(key))
+        return g(stubs + '<rect x="-30" y="-72" width="60" height="144" fill="#eee" stroke="#000" stroke-width="2"/>'
+                 '<circle cy="-42" r="20" fill="#fff" stroke="#000" stroke-width="2"/>'
+                 '<path d="M-14,-54 L0,-24 L14,-54" fill="none" stroke="#000" stroke-width="2"/>'
+                 f'<rect x="-22" y="-10" width="44" height="60" fill="#fff" stroke="{rc}" stroke-width="2.5"/>'
+                 f'<line x1="-22" y1="50" x2="22" y2="-10" stroke="{rc}" stroke-width="2.5"/>', 180 if p.get("direction") == "UP" else 0)
+    if typ == "heatingcurve":               # only a symbol: the API does not state the curve shown
+        return (f'<rect x="{x}" y="{y}" width="{w}" height="{h}" fill="#fff" stroke="#666"/>'
+                f'<path d="M{x + 30},{y + 34} V{y + h - 28} H{x + w - 16}" fill="none" stroke="#000" stroke-width="1.5"/>'
+                f'<path d="M{x + 36},{y + 56} Q{x + w * 0.6},{y + 84} {x + w - 24},{y + h - 40}" fill="none" stroke="#e53935" '
+                'stroke-width="2.5"/>' + t("Heating curve (symbol)", cx, y + 16, 12, "middle")
+                + t("Outdoor temperature", cx + 10, y + h - 13, 11, "middle", "#444")
+                + f'<g transform="rotate(-90 {x + 14} {cy})">{t("Flow temperature", x + 14, cy, 11, "middle", "#444")}</g>')
     if typ == "universalcomponent":         # freely chosen symbol, drawn as a plain box
         uw, uh = p.get("text_width") or 40, p.get("text_height") or 40
         return f'<rect x="{x}" y="{y}" width="{uw}" height="{uh}" fill="#d8d8d8" stroke="#999" stroke-dasharray="4 3"/>'
