@@ -41,7 +41,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-VERSION = "1.6.0"
+VERSION = "1.7.0"
 BASE_DIR = Path(__file__).resolve().parent
 INI_FILE = BASE_DIR / "qanteon.ini"
 DEFAULT_SECTION = "glt"

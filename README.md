@@ -2,7 +2,7 @@
 
 **Read-only access to the REST API of Qanteon building management systems (Kieback&Peter)**
 
-Version 1.6.0 · 25 December 2026 · [GPL-3.0](LICENSE)
+Version 1.7.0 · 30 December 2026 · [GPL-3.0](LICENSE)
 
 > [!IMPORTANT]
 > **Looking for the MCP adapter for AI assistants? → [README_MCP.md](README_MCP.md)**
@@ -79,6 +79,9 @@ The individual steps are explained under [Setup](#setup).
 | **Overview and comparison** | | |
 | [`17_show_faults.sh`](17_show_faults.sh) | Open and flapping faults by building | uv |
 | [`18_compare_consumption.sh`](18_compare_consumption.sh) | Compare the consumption of two periods | uv |
+| **Building checks** | | |
+| [`19_find_manual_overrides.sh`](19_find_manual_overrides.sh) | Plants, pumps and valves that are not in automatic mode | uv |
+| [`20_check_measurements.sh`](20_check_measurements.sh) | Faulty sensors, meters and trend logs of a building | uv |
 
 ---
 
@@ -94,7 +97,7 @@ Version **3.8 or newer** is required; scripts 1 to 7 need no additional packages
 missing, install it from <https://www.python.org> or with your system's package manager. If the
 project folder contains a virtual environment named `venv`, the scripts use that one first.
 
-Scripts 8 to 18 use the functions of the MCP adapter and need **uv**. It installs the required
+Scripts 8 to 20 use the functions of the MCP adapter and need **uv**. It installs the required
 packages automatically on first use (internet access needed once):
 
 ```bash
@@ -297,6 +300,15 @@ different units each get their own subplot. Result: `ausgabe/Trend_<IDs>_<time>.
 - **`18_compare_consumption.sh`:** consumption of a period compared with the previous one, last year or any start
   date. Not corrected for weather. Result: `ausgabe/comparison_<building>_<time>.csv`.
 
+### Building checks (19, 20)
+
+Both check one building per run and query its data points one after another, which takes a few minutes.
+
+- **`19_find_manual_overrides.sh`:** switches that are not in "Auto", manually set valves and repair switches, read
+  live. An override can be intentional. Result: `ausgabe/overrides_<building>_<time>.csv`.
+- **`20_check_measurements.sh`:** sensors and meters that are faulty, frozen or implausible, and trends that differ
+  from the live value. Useful before an evaluation. Result: `ausgabe/measurements_<building>_<time>.csv`.
+
 ## Time specifications
 
 For the prompts *From* and *To* and for `--from` and `--to` on the command line:
@@ -415,7 +427,7 @@ differ. Login, data points and trend values are basic functions and should be th
 
 | File or folder | Content |
 |---|---|
-| `1_…` to `18_….sh` | Start scripts, see [Scripts at a glance](#scripts-at-a-glance) |
+| `1_…` to `20_….sh` | Start scripts, see [Scripts at a glance](#scripts-at-a-glance) |
 | `qanteon.sh` | Call with your own parameters (advanced) |
 | `qanteon.ini.default` | Template for the settings |
 | `qanteon.ini` | **Your settings:** address, user name, password (you create this file in step 2) |

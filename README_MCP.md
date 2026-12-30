@@ -3,7 +3,7 @@
 `qanteon_mcp.py` makes a Qanteon building management system (BMS, German: GLT;
 Kieback&Peter) available as an **MCP server**. AI assistants such as Claude Code or
 Claude Desktop can use it to search data points, evaluate trends and consumption, read
-alarms and create charts – **strictly read-only**. The adapter does not change anything in
+alarms, create charts and check buildings for manual overrides and defective sensors – **strictly read-only**. The adapter does not change anything in
 the BMS.
 
 It builds on the command-line client `qanteon_api.py` and uses the same configuration
@@ -117,7 +117,7 @@ uv run --script qanteon_mcp.py call trend_chart dpids=G1390,G650 from_time=-24h
 ```
 
 Parameters are given as `name=value`, lists separated by commas or spaces, yes/no values as
-`yes`/`no`. The start scripts `8_create_chart.sh` to `18_compare_consumption.sh` use this and ask
+`yes`/`no`. The start scripts `8_create_chart.sh` to `20_check_measurements.sh` use this and ask
 for the input interactively. In this mode, a missing password is asked for in the terminal.
 
 ---
@@ -181,6 +181,8 @@ matching tools itself; you do not need to know any data point IDs.
 **More questions to try**
 
 - “What is broken at the moment, and since when?”
+- “Is anything in this building switched to manual?”
+- “Can I trust the sensors and meters of this building?”
 - “Did the building use less electricity this week than last week?”
 - “Which building does G900001 belong to?”
 - “Show me the schematic of the ventilation system and highlight G900002.”
@@ -210,6 +212,8 @@ matching tools itself; you do not need to know any data point IDs.
 | `draw_plant_image` | Redraw a plant image as SVG, highlight a data point |
 | `fault_overview` | Open and flapping faults, grouped by building |
 | `compare_consumption` | Consumption of a period compared with an earlier one |
+| `find_manual_overrides` | Plants, pumps and valves of a building that are not in automatic mode |
+| `check_measurements` | Faulty, frozen or implausible sensors and meters of a building |
 
 Data point IDs start with **G** (e.g. `G1390`). A typical workflow:
 `search_properties` or `search_datapoints` → `show_datapoint` →
@@ -332,6 +336,32 @@ totals, difference, percentage and a daily table. `target` and `medium` as for `
 - The values are **not corrected for weather or public holidays**. Keep this in mind for heat consumption.
 - Result as CSV: `ausgabe/comparison_<target>_<time>.csv`.
 
+### `find_manual_overrides(building, search_term="", max_points=400)`
+Lists what is **not in automatic mode** in a building, read live from the automation stations:
+
+- **Switches** with an "Auto" state (plant, pump, fan; DDC and BMS) that are set to off, on, day, night or a fixed pump.
+- **Manual values** of valves and dampers (data points "… Hand"; "… GLT" if the BMS writes a value).
+- **Repair switches** that are switched on.
+
+Data points are recognised by their plain text, plant code and state texts (Kieback&Peter naming). An override can
+be intentional; the API does not say who set it, when or why. All checked data points as CSV:
+`ausgabe/overrides_<building>_<time>.csv`.
+
+### `check_measurements(building, days=7, search_term="", max_points=200)`
+Finds sensors and meters whose values should not be trusted. Suspicious trends are compared with the live value:
+
+- **Faulty** according to the station (e.g. `open-loop`), **implausible** (e.g. room below 5 °C) or **frozen** sensors.
+- **Meters** whose reading falls or rises by more than half of the total in a single step.
+- **Trend differs from the live value** or is empty: evaluations of this data point may be wrong.
+- **Standstill**, listed separately because it is normal when a plant is switched off.
+
+The BMS only records changes above a threshold (often 0.5 °C), so an unchanged trend alone is not reported as a
+defect. Only data points with a trend log and with the building number in their plain text can be checked. Findings
+as CSV: `ausgabe/measurements_<building>_<time>.csv`.
+
+Both tools send one or two queries for each data point, **one after another**, at most 400 data points per call. They stop
+after five failed queries in a row. Use `search_term` for the rest of a large building.
+
 ### Plant images
 - `search_plant_images(search_term)` – name and GUID.
 - `find_plant_images_for_datapoint(dpid, search_terms=None, max_images=60)` – the API has
@@ -342,6 +372,7 @@ totals, difference, percentage and a daily table. `target` and `medium` as for `
   (`ausgabe/PlantImage_<name>.svg`); the first creation sends a query for each component and
   can take several minutes if the BMS is slow. Background graphics of the image (floor plans, diagrams)
   are loaded from the BMS and embedded; files that cannot be loaded are shown as a placeholder.
+  Component types without a symbol are not drawn; they are named in the result and below the image.
   The SVG can therefore contain floor plans – only pass it on accordingly.
 
 ---
@@ -371,6 +402,8 @@ Everything is stored in the folder `ausgabe/` (output):
 | `consumption_<target>_<time>.csv` | EMS consumption |
 | `comparison_<target>_<time>.csv` | Comparison of two periods, by day |
 | `faults_<time>.csv` | Faulty data points of the fault overview |
+| `overrides_<building>_<time>.csv` | All checked switches and manual values with their state |
+| `measurements_<building>_<time>.csv` | Conspicuous sensors, meters and trend logs |
 | `messages_<time>.json`, `schedule_<dpid>.json` | Raw data |
 | `datapoints_cache_<glt>.json` | Data point list for the search (cache, 7 days) |
 | `facilities.json` | Property tree (cache, refreshed with `reload=True`) |
@@ -399,7 +432,8 @@ Column `c` for trend values: `N` normal, `E`/`S` substitute or start value (igno
   HTTP 401 and logs out when it exits. After 15 minutes without a query, it logs out and logs in again
   on the next query (`QANTEON_IDLE_MINUTES`), because the BMS only allows a limited number of sessions. If the process is killed (e.g. on reconnect), the
   session remains on the BMS until it expires.
-- **Gentle.** Queries page by page with pauses; live values limited to 200 per run.
+- **Gentle.** Queries page by page with pauses; live values limited to 200 per run,
+  building checks to 400 data points; they stop after five failed queries in a row.
 - **Password** never in any output; the INI file does not belong in version control or chats.
 
 ---
@@ -409,6 +443,12 @@ Column `c` for trend values: `N` normal, `E`/`S` substitute or start value (igno
 Observed on Qanteon 1.14 and taken into account here:
 
 - Trend logs usually store **on change** – an infrequent value is valid until the next one.
+  Changes below the threshold of the data point (BACnet property `cov-increment`, often 0.5 °C) are not
+  stored, so a trend can stay flat for days although the sensor works.
+- Trend and live value can differ permanently (seen: trend at 0 bar, live 1.0 bar). `check_measurements` finds this.
+- **Manual overrides:** switches have a state text such as `Auto`, `Hand` or `Aus`. The analogue inputs "… Hand"
+  report `reliability` = `no-sensor` when there is no override; then their value has no effect. For the outputs "… GLT",
+  a value only counts if `priority-array` contains an entry.
 - At the end of the period, the export additionally returns the **current value**.
 - `GET /api/trendvalues/<dpid>?mode=chart&res=N` returns all values if there are few; for
   dense trends approx. 4·N points (min/max preserved) and sometimes the last value **before** `from`.

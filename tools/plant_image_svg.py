@@ -280,6 +280,15 @@ VALUE_TYPES = {"sensorlabel", "actualvalue", "actualdigitalvalue", "setpoint", "
 SMALL_TYPES = {"sensor", "guardian", "meter"}
 
 
+def unknown_types(img):
+    """Component types without a symbol: {type: number}. They are left out of the drawing, so the caller must say so."""
+    res = {}
+    for c in clean(img).get("components", []):
+        if c["type"] not in VALUE_TYPES | SMALL_TYPES | {"statictext"} and not symbol(c):
+            res[c["type"]] = res.get(c["type"], 0) + 1
+    return res
+
+
 def fit(dpids, width):
     """Font size at which the data point IDs fit into the field."""
     return round(max(5, min(11, width / (0.56 * max(1, len(", ".join(dpids)))))), 1)
@@ -462,6 +471,10 @@ def render(img, comps=None, dps=None, mark=None, title="", graphics=None):
         o.append(t(title, 20, -top / 2, 32, "start", "#000", "bold"))
     o.append(t("Redrawn from GET /api/plantimages – simplified symbols; hover over a component to see its data points",
                20, H + foot / 2, 16, "start", "#444"))
+    unknown = unknown_types(img)
+    if unknown:
+        o.append(t("Not drawn, symbol unknown: " + ", ".join(f"{k} ({n})" for k, n in sorted(unknown.items())),
+                   W - 20, H + foot / 2, 16, "end", "#d1242f", "bold"))
     o.append("</svg>")
     return "\n".join(o), marked
 

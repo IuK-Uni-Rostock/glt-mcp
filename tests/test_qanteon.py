@@ -353,6 +353,86 @@ class Security(unittest.TestCase):
         self.assertEqual(q.svg_renderer.pts(["1, 2", "-3.5,4"]), "1,2 -3.5,4")
 
 
+class BuildingChecks(unittest.TestCase):
+    DAY = 86400_000
+    AUTO = [{"state_num": 1, "state_text": "Auto "}, {"state_num": 2, "state_text": "Aus"}, {"state_num": 3, "state_text": "Ein"}]
+
+    def point(self, typ, text, **more):
+        return {"dpid": "G900001", "dp_type": typ, "bms_text": "12345678" + text, **more}
+
+    def test_override_kind(self):
+        kind = lambda *a, **k: q._override_kind(self.point(*a, **k))
+        self.assertEqual(kind("MI", "HZ100HS001 Pumpe Schalter DDC", state_texts=self.AUTO), "switch")
+        self.assertEqual(kind("BI", "KA101HS001 Pumpe Schalter DDC", text_0="Hand", text_1="Auto"), "switch")
+        self.assertEqual(kind("BI", "KA110HS001 Pumpe Rep.-Schalter", text_0="", text_1="Rep.-Schalter"), "repair")
+        self.assertEqual(kind("AI", "HZU04HV001 HK Regelventil Hand"), "value")
+        self.assertEqual(kind("AO", "HZU04HV001 HK Regelventil GLT"), "bms value")
+        self.assertIsNone(kind("MO", "HZ101XI098 HK Pumpe Betriebsart", state_texts=self.AUTO))
+        self.assertIsNone(kind("AI", "HZ101TI001 HK Vorlauftemperatur"))
+
+    def test_override_state(self):
+        sw = self.point("MI", "HZ100HS001 Pumpe Schalter DDC", state_texts=self.AUTO)
+        state = lambda v: q._override(sw, "switch", {"present-value": v})
+        self.assertEqual([state("1"), state("2"), state("7"), state(None)], ["", "Aus", None, None])
+        hand = self.point("BI", "KA101HS001 Pumpe Schalter", text_0="Hand", text_1="Auto")
+        self.assertEqual(q._override(hand, "switch", {"present-value": "0 => inactive"}), "Hand")
+        self.assertEqual(q._override(hand, "switch", {"present-value": "1 => active"}), "")
+        valve = self.point("AI", "HZU04HV001 HK Regelventil Hand", unit="%")
+        self.assertEqual(q._override(valve, "value", {"present-value": "30.0", "reliability": "0 => no-fault-detected"}), "30 %")
+        self.assertEqual(q._override(valve, "value", {"present-value": "30.0", "reliability": "1 => no-sensor"}), "")
+        out = self.point("AO", "HZU04HV001 HK Regelventil GLT", unit="%")
+        self.assertEqual(q._override(out, "bms value", {"present-value": "70", "priority-array": "(null,null)"}), "")
+        self.assertEqual(q._override(out, "bms value", {"present-value": "70", "priority-array": "(null,70.0)"}), "70 %")
+
+    def assess(self, kind, unit, values, text="HZ100TI001 Vorlauftemperatur", **props):
+        e = self.point("AI", text, unit=unit)
+        return [c for c, _ in q._assess(e, kind, values, 0, 7 * self.DAY, props)]
+
+    def test_sensors(self):
+        flat = [(-self.DAY, 21.5, "N"), (7 * self.DAY, 21.5, "N")]
+        ok = {"reliability": "0 => no-fault-detected", "cov-increment": "0.5"}
+        self.assertEqual(self.assess("sensor", "°C", flat, **ok, **{"present-value": "21.5"}), ["frozen"])
+        self.assertEqual(self.assess("sensor", "°C", flat, **ok, **{"present-value": "21.8"}), [])        # below the COV threshold
+        self.assertEqual(self.assess("sensor", "°C", flat, **ok, **{"present-value": "35"}), ["trend"])
+        self.assertEqual(self.assess("sensor", "°C", flat, reliability="4 => open-loop"), ["fault"])
+        self.assertEqual(self.assess("sensor", "°C", []), ["trend"])
+        busy = [(i * 3600_000, 21 + i % 3, "N") for i in range(168)]
+        self.assertEqual(self.assess("sensor", "°C", busy), [])
+        cold = [(i * 3600_000, i % 3, "N") for i in range(168)]
+        self.assertEqual(self.assess("sensor", "°C", cold, "LR101TI001 Raumtemperatur"), ["implausible"])
+        self.assertEqual(self.assess("sensor", "bar", [(-1, 0, "N"), (7 * self.DAY, 0, "N")], **{"present-value": "0"}), ["standstill"])
+
+    def test_counters(self):
+        rising = [(i * 3600_000, 100 + i, "N") for i in range(168)]
+        self.assertEqual(self.assess("counter", "kWh", rising), [])
+        self.assertEqual(self.assess("counter", "kWh", rising[:80] + [(t, 5, c) for t, _, c in rising[80:]]), ["counter"])
+        self.assertEqual(self.assess("counter", "kWh", rising[:80] + [(t, v + 900, c) for t, v, c in rising[80:]]), ["counter"])
+        self.assertEqual(self.assess("counter", "kWh", [(0, 7, "N"), (7 * self.DAY, 7, "N")]), ["standstill"])
+
+    def test_setpoints_are_skipped(self):
+        kind = lambda text, unit: q._sensor_kind(self.point("AI", text, unit=unit))
+        self.assertEqual(kind("HZ100TI001 Vorlauftemperatur", "°C"), "sensor")
+        self.assertEqual(kind("HZ100QI001 WMZ Energie", "kWh"), "counter")
+        for text in ("HZ100XS001 Sollwert", "HZ100TI001 VL-Temp. Sollwert", "LR1XA099 Raum-Temp. min"):
+            self.assertIsNone(kind(text, "°C"))
+
+    def test_stops_when_the_bms_is_overloaded(self):
+        def query(e):
+            calls.append(e)
+            raise RuntimeError(error)
+        with mock.patch.object(q.qa, "PAGE_PAUSE_S", 0):
+            for error, n in (("HTTP 503", q.MAX_FAILURES), ("no answer from the station", 20)):
+                calls = []
+                _, errors, stopped = q._query_each(list(range(20)), query)
+                self.assertEqual((len(calls), len(errors), stopped), (n, n, n < 20))
+
+    def test_unknown_symbols(self):
+        part = lambda typ, i: {"type": typ, "id": i, "posX": 0, "posY": 0, "properties": {}}
+        image = {"width": 400, "height": 300, "components": [part("pump", "a"), part("newtype", "b"), part("newtype", "c")]}
+        self.assertEqual(q.svg_renderer.unknown_types(image), {"newtype": 2})
+        self.assertIn("newtype (2)", q.svg_renderer.render(image)[0])
+
+
 class Consistency(unittest.TestCase):
     """Tools, numbered scripts and documentation must match."""
 

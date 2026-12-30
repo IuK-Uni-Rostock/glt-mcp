@@ -67,6 +67,8 @@ stdin/stdout and opens no network port. When it is stopped, it logs out of the B
 ```bash
 docker run --rm -v "$PWD/qanteon.ini:/app/qanteon.ini:ro" -v "$PWD/ausgabe:/app/ausgabe" \
   qanteon-mcp call fault_overview hours=24
+docker run --rm -v "$PWD/qanteon.ini:/app/qanteon.ini:ro" -v "$PWD/ausgabe:/app/ausgabe" \
+  qanteon-mcp call find_manual_overrides building=12345678
 ```
 
 Tools and parameters: [README_MCP.md](README_MCP.md#tools-at-a-glance).

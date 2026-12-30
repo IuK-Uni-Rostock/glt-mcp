@@ -8,7 +8,7 @@ qanteon_mcp.py - MCP server for the Qanteon API client.
 
 Logs in to the BMS (building management system, German: GLT) at startup (settings from
 qanteon.ini, section [glt] or as given by the environment variable QANTEON_GLT) and provides
-the functions of the start scripts 1_ to 18_ as MCP tools (same numbers, all read-only):
+the functions of the start scripts 1_ to 20_ as MCP tools (same numbers, all read-only):
 
 Basic functions:
    1 test_connection                  check certificate/fingerprint + server info
@@ -36,6 +36,10 @@ Overview and comparison:
   17 fault_overview                   faults grouped by building: open ones, duration, flapping messages
   18 compare_consumption              consumption of a period compared with an earlier one
 
+Building checks:
+  19 find_manual_overrides            plants, pumps and valves that are not in automatic mode (live)
+  20 check_measurements               frozen or implausible sensors, meters with gaps, jumps or standstill
+
 The session is shared by all queries. After 15 minutes without a query, the server logs out and logs
 in again on the next query (environment variable QANTEON_IDLE_MINUTES, 0 = stay logged in). If the
 session expires (HTTP 401), it logs in again automatically. It logs out on exit.
@@ -48,7 +52,7 @@ columns and file names of qanteon_api.py, and the folder "ausgabe" (output).
 
 Start:  uv run --script qanteon_mcp.py      (stdio transport)
 
-Run a single tool without an MCP client (used by the start scripts 8_ to 18_):
+Run a single tool without an MCP client (used by the start scripts 8_ to 20_):
         uv run --script qanteon_mcp.py call trend_chart dpids=G1390,G650 from_time=-24h
 """
 import atexit
@@ -267,7 +271,8 @@ mcp = FastMCP(
         "Data point IDs start with G (e.g. G15585). Typical workflow: search_datapoints -> "
         "show_datapoint -> query_trend or read_live_values. Several data points: export_trends, "
         "chart: trend_chart, time programmes: show_schedule, alarms: read_messages, buildings/properties: search_properties, energy consumption: query_consumption. "
-        "Faults by building: fault_overview, comparison of two periods: compare_consumption. Result files are in the folder "
+        "Faults by building: fault_overview, comparison of two periods: compare_consumption. "
+        "Plants not in automatic mode: find_manual_overrides, defective sensors and meters: check_measurements. Result files are in the folder "
         f"{HERE / 'ausgabe'}. Time formats: 01.11.2026, 01.11.2026 06:00, -7d, -12h, now."
     ),
 )
@@ -653,6 +658,9 @@ async def draw_plant_image(guid: str, highlight_dpid: str = "", reload: bool = F
                 f"{mapped} with data points, {len(dps)} data points in the image."]
         if missing:
             text.append("Graphics not available, placeholder drawn: " + ", ".join(missing))
+        unknown = svg_renderer.unknown_types(image)
+        if unknown:
+            text.append("NOT DRAWN, symbol unknown: " + ", ".join(f"{k} ({n})" for k, n in sorted(unknown.items())))
         if mark:
             text.append(f"Highlighted: {mark} = component {marked['type']} {marked['id']} at "
                         f"({marked['posX']}, {marked['posY']})" if marked
@@ -1502,6 +1510,338 @@ async def fault_overview(hours: float = 120, building: str = "", max_entries: in
                             "yes" if g["flapping"] else "no",
                             f"{g['open_since'].astimezone():%d.%m.%Y %H:%M}" if g["open_since"] else "",
                             f"{g['last'].astimezone():%d.%m.%Y %H:%M}", qa.num_de(round(g["active"] / 3600, 2))])
+        return "\n".join(z + ["", f"CSV: {out}"])
+    return await _error_text(run)
+
+
+# --------------------------------------------------------------------------- Building checks (live values, trends)
+
+MAX_CHECK = 400              # data points per call: one query each, one after another
+MAX_FAILURES = 5             # so many failed queries in a row -> stop, the BMS is probably overloaded
+AUTO_RE = re.compile(r"(z |hand )?auto(matik|matic)?", re.I)
+PLANT_CODE_RE = re.compile(r"\w{8} ?[A-Z]+[\w.]*?([A-Z]{2})\d{2,3}[A-Z]?\b")   # 12345678HZU04HV001 -> HV
+SWITCH_RE = re.compile(r"schalter|hand\b|hand-|\bmanuell|\bglt\b|\bddc\b", re.I)
+
+
+def _plant_code(text):
+    m = PLANT_CODE_RE.match(text)
+    return m.group(1) if m else ""
+
+
+def _all_datapoints():
+    """Complete stored data point list (fetched from the BMS if missing or older than 7 days)."""
+    path = OUTPUT / f"datapoints_cache_{BMS}.json"
+    if not path.exists() or time.time() - path.stat().st_mtime > qa.CACHE_MAX_AGE_D * 86400:
+        text = _cli("datapoints", "--search=Schalter")          # refreshes the stored list
+        if not path.exists():
+            raise RuntimeError(f"Data point list not available:\n{text}")
+    return _read_json(path)
+
+
+def _building_points(building, search_term=""):
+    number = building.strip()
+    if not re.fullmatch(r"\d{5,8}", number):
+        raise RuntimeError("Enter a building number, e.g. 68006841 (search_properties finds it by name or street).")
+    points = [e for e in _all_datapoints() if str(e.get("bms_text") or "").strip().startswith(number)]
+    if search_term.strip():
+        points = qa.search_datapoints(points, search_term)
+    # central plants before rooms, so that a limit cuts off the rooms
+    return sorted(points, key=lambda e: (str(e["bms_text"]).strip()[8:10] in ("LR", "LA"), str(e["bms_text"]).strip()))
+
+
+def _states(e):
+    """State texts of a digital data point: {value: text}; binary inputs have the values 0 and 1."""
+    if str(e.get("dp_type"))[:1] == "B":
+        return {i: str(e.get(f"text_{i}") or "").strip() for i in (0, 1)}
+    raw = e.get("state_texts") or []
+    try:
+        raw = json.loads(raw) if isinstance(raw, str) else raw
+        return {int(s["state_num"]): str(s.get("state_text") or "").strip() for s in raw}
+    except (ValueError, KeyError, TypeError):
+        return {}
+
+
+def _override_kind(e):
+    """How a manual override can be recognised at this data point: 'switch', 'repair', 'value', 'bms value' or None."""
+    text, typ = str(e.get("bms_text") or "").strip(), str(e.get("dp_type") or "")
+    code = _plant_code(text)
+    if typ in ("MI", "MO", "BI", "BO"):
+        states = _states(e).values()
+        if any(AUTO_RE.fullmatch(s) for s in states):
+            return "switch" if code in ("HS", "BS", "CS", "HV") or code not in ("RM", "XI") and SWITCH_RE.search(text) else None
+        return "repair" if any(s.lower().startswith("rep") for s in states) else None
+    if typ in ("AI", "AO") and (code == "HV" or re.search(r"\bhand\b", text, re.I)):
+        if typ == "AI" and re.search(r"\bhand\b", text, re.I):
+            return "value"
+        if typ == "AO" and re.search(r"\bglt\b", text, re.I):
+            return "bms value"
+    return None
+
+
+def _override(e, kind, props):
+    """Active manual override as text, '' if in automatic mode, None if not evaluable.
+    props: {property: display value} of the data point (GET /api/bacprops)."""
+    value = str(props.get("present-value") or "").split(" ")[0]
+    number = _number(value)
+    if number is None:
+        return None
+    if kind in ("switch", "repair"):
+        state = _states(e).get(int(number))
+        if kind == "repair":
+            return state if state and state.lower().startswith("rep") else ""
+        if not state:
+            return None
+        return "" if AUTO_RE.fullmatch(state) else state
+    shown = f"{_de(number, 4)} {e.get('unit') or ('%' if 'percent' in str(props.get('units')) else '')}".strip()
+    if kind == "value":                     # without an override, the station reports the value as 'no-sensor'
+        reliability = str(props.get("reliability") or "")
+        return None if not reliability else shown if reliability.startswith("0") else ""
+    # value written by the BMS: only if the priority array of the output contains a value
+    entries = re.findall(r"-?\d+(?:[.,]\d+)?", str(props.get("priority-array") or ""))
+    return shown if entries else ""
+
+
+def _bacprops(d):
+    st, p = _get("/api/bacprops", {"filter": f'"dpid::{d}"'})
+    props = p.get("bacprops") if isinstance(p, dict) else None
+    if st == 200 and not isinstance(props, list):
+        raise RuntimeError("no answer from the station")
+    if st != 200:
+        raise RuntimeError(f"HTTP {st} {qa.STATUS_TEXT.get(st, '')}".strip())
+    return {pr.get("property"): pr.get("displayvalue") for pr in props}
+
+
+def _query_each(points, query):
+    """Calls query(e) for each data point, one after another with a pause.
+    Returns ([(e, result)], [(e, error text)], stopped early?)."""
+    results, errors, in_a_row = [], [], 0
+    for e in points:
+        try:
+            results.append((e, query(e)))
+            in_a_row = 0
+        except RuntimeError as err:
+            errors.append((e, str(err)))
+            # a single device that does not answer is normal; only connection problems and overload count
+            in_a_row = in_a_row + 1 if not re.match(r"no answer|(G\w+: )?HTTP 4(04|20|22)\b", str(err)) else in_a_row
+            if in_a_row >= MAX_FAILURES:
+                return results, errors, True
+        time.sleep(qa.PAGE_PAUSE_S)
+    return results, errors, False
+
+
+def _limit(max_points):
+    return max(1, min(MAX_CHECK, int(max_points)))
+
+
+def _check_notes(points, checked, errors, stopped):
+    z = []
+    if len(points) > len(checked):
+        z.append(f"NOTE: only the first {len(checked)} of {len(points)} suitable data points were checked (central plants first). "
+                 "Check the rest with a search_term, e.g. LR for rooms.")
+    if errors:
+        z.append(f"{len(errors)} data points could not be read: " + ", ".join(e["dpid"] for e, _ in errors[:10])
+                 + (" ..." if len(errors) > 10 else "") + f" ({errors[0][1]})")
+    if stopped:
+        z.append(f"STOPPED after {MAX_FAILURES} failed queries in a row, the result is incomplete. Try again later.")
+    return z
+
+
+@mcp.tool()
+async def find_manual_overrides(building: str, search_term: str = "", max_points: int = MAX_CHECK) -> str:
+    """Script 19: which plants of a building are not in automatic mode? (read-only, live from the stations)
+    Checks switches with an 'Auto' state (plant, pump, fan switches of DDC and BMS), manual values of valves and
+    dampers ('Hand', 'GLT') and repair switches, and lists those that are switched to manual, off or a fixed value.
+    Manual intervention can be intentional - the API does not say who set it, when or why.
+    `building`: building number, e.g. '68006841'. `search_term`: only data points with these words, e.g. 'Heizung' or 'HZ100'.
+    `max_points`: at most 400 per call, one live query each (about 0.4 s, 400 take about 3 minutes).
+    All checked data points as CSV in ausgabe/overrides_<building>_<time>.csv."""
+    def run():
+        points = [e for e in _building_points(building, search_term) if _override_kind(e)]
+        if not points:
+            return f"No switches or manual values found in building {building.strip()}" + (f" for '{search_term}'." if search_term.strip() else ".")
+        checked = points[:_limit(max_points)]
+        results, errors, stopped = _query_each(checked, lambda e: _bacprops(e["dpid"]))
+        rows = [(e, _override_kind(e), _override(e, _override_kind(e), props)) for e, props in results]
+        unclear = [e for e, _, state in rows if state is None]
+        active = [(e, k, s) for e, k, s in rows if s]
+        name = _building_names().get(building.strip(), building.strip())
+        z = [f"Manual overrides in {name}: {len(active)} active, {len(rows) - len(active) - len(unclear)} in automatic mode"
+             + (f", {len(unclear)} not evaluable" if unclear else "") + f" (live, {dt.datetime.now():%d.%m.%Y %H:%M})"]
+        for kind, title in (("value", "Fixed manual values (station)"), ("bms value", "Fixed values written by the BMS"),
+                            ("switch", "Switches not in 'Auto'"), ("repair", "Repair switches")):
+            found = [(e, s) for e, k, s in active if k == kind]
+            if found:
+                z += ["", f"{title} ({len(found)}):"]
+                z += [f"  {e['dpid']} | {str(e['bms_text']).strip()} | {s}" for e, s in found]
+        z += ["", *_check_notes(points, checked, errors, stopped)]
+        z.append("An override can be intentional. The API does not say who set it, when or why.")
+        out = OUTPUT / f"overrides_{building.strip()}_{_stamp()}.csv"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        with open(out, "w", encoding="utf-8-sig", newline="") as fh:
+            w = qa.CsvWriter(fh)
+            w.writerow(["dpid", "plain_text", "kind", "override", "state"])
+            for e, k, s in rows:
+                w.writerow([e["dpid"], str(e["bms_text"]).strip(), k, "" if s is None else "yes" if s else "no", s or ""])
+            for e, err in errors:
+                w.writerow([e["dpid"], str(e["bms_text"]).strip(), _override_kind(e), "", err])
+        return "\n".join(z + ["", f"CSV: {out}"])
+    return await _error_text(run)
+
+
+COUNTER_UNITS = {"Wh", "kWh", "MWh", "m³", "m3"}
+# unit -> values that are physically possible in a building; None = no limit
+SENSOR_LIMITS = {"°C": (-30, 150), "%rF": (1, 105), "ppm": (300, 5000), "Pa": (None, None), "kPa": (None, None),
+                 "mbar": (None, None), "bar": (None, None), "m³/h": (None, None), "l/s": (None, None),
+                 "kW": (None, None), "W": (None, None)}
+ROOM_LIMITS = (5, 45)        # °C, for room temperatures
+MAY_BE_CONSTANT = {"Pa", "kPa", "mbar", "bar", "m³/h", "l/s", "kW", "W"}       # constant, e.g. 0 when the plant is off
+# no measured values: setpoints, limits, manual and calculated values, values of the current day/month
+NOT_MEASURED_RE = re.compile(r"soll|grenzw|\bgw\b|\bhand\b|\bglt\b|rbw|vorgabe|anforderung|anf\.|freigabe|\bein\b|\baus\b|schwelle|"
+                             r"\bmin\b|\bmax\b|temp\. (min|max)|korrektur|versatz|offset|hyster|parameter|berechn|förderhöhe|"
+                             r"\btag|vortag|monat|vorjahr|heizgrenze|sperre", re.I)
+NOT_MEASURED_CODES = {"XS", "SI", "SV", "HV", "HS", "BS", "XA", "XC", "XI", "TS", "MW", "ZI", "BQ", "TC", "XW"}
+
+
+def _sensor_kind(e):
+    """'counter', 'sensor' or None (not a measured value)."""
+    text, unit = str(e.get("bms_text") or "").strip(), e.get("unit")
+    if e.get("dp_type") not in ("AI", "AO") or _plant_code(text) in NOT_MEASURED_CODES or NOT_MEASURED_RE.search(text[8:]):
+        return None
+    return "counter" if unit in COUNTER_UNITS else "sensor" if unit in SENSOR_LIMITS else None
+
+
+def _last_change(values):
+    """Time of the last change of the trend [(ms, value, c)]; the first entry if it never changed."""
+    i = len(values) - 1
+    while i > 0 and values[i - 1][1] == values[-1][1]:
+        i -= 1
+    return values[i][0]
+
+
+def _assess(e, kind, values, t0, t1, props=None):
+    """Findings [(category, text)] for the trend [(ms, value, c)] of one data point. `values` may start before t0.
+    props: live properties of the data point, if they were read. The BMS only records changes above the
+    COV increment, so an unchanged trend alone does not prove that a sensor is frozen."""
+    unit, text, props = e.get("unit"), str(e.get("bms_text") or "").strip(), props or {}
+    live = _number(str(props.get("present-value") or "").split(" ")[0])
+    live_text = f"live {_de(live, 6 if kind == 'counter' else 4)} {unit}" if live is not None else "live value not available"
+    reliability = str(props.get("reliability") or "0")
+    if not reliability.startswith("0"):
+        return [("fault", f"station reports '{reliability.split('=> ')[-1]}', {live_text}")]
+    if not values:
+        return [("trend", f"no values recorded in the period, {live_text}")]
+    when = lambda ms: f"{dt.datetime.fromtimestamp(ms / 1000):%d.%m. %H:%M}"
+    last, since = values[-1][1], _last_change(values)
+    resting = t1 - since >= 24 * 3600_000
+    if resting and live is not None:
+        tolerance = max(2 * (_number(props.get("cov-increment")) or 0), 0.02 * abs(last))
+        if abs(live - last) > tolerance:
+            return [("trend", f"trend unchanged at {_de(last, 4)} {unit} since {when(since)} or earlier, but {live_text}")]
+    v = [w[1] for w in values if w[0] >= t0] or [last]
+    if kind == "counter":
+        inside = [w for w in values if w[0] >= t0] or values[-1:]
+        falls = [i for i in range(1, len(v)) if v[i] < v[i - 1] - 1e-6 * abs(v[i - 1])]
+        if falls:
+            i = falls[-1]
+            return [("counter", f"reading falls {len(falls)} time(s), last {when(inside[i][0])}: {_de(v[i - 1], 6)} -> {_de(v[i], 6)} {unit}")]
+        if v[-1] == v[0]:
+            return [("standstill", f"no consumption, reading unchanged at {_de(last, 6)} {unit}")]
+        steps = [(v[i] - v[i - 1], i) for i in range(1, len(v)) if v[i] > v[i - 1]]
+        step, i = max(steps)
+        if len(steps) >= 20 and step > 0.5 * (v[-1] - v[0]):
+            return [("counter", f"{_de(step, 4)} {unit} of {_de(v[-1] - v[0], 4)} {unit} in a single step, {when(inside[i][0])} "
+                                "(jump or values delivered later)")]
+        return []
+    res = []
+    low, high = ROOM_LIMITS if unit == "°C" and re.search(r"raum", text, re.I) else SENSOR_LIMITS[unit]
+    if low is not None:
+        outside = sum(1 for x in v if not low <= x <= high)
+        if not low <= last <= high or outside > 0.05 * len(v):
+            res.append(("implausible", f"{outside} of {len(v)} values outside {low} to {high} {unit}: {_de(min(v), 4)} to {_de(max(v), 4)}, {live_text}"))
+    if since < t0 or all(x == last for x in v) and values[0][0] >= t0 and resting:
+        if unit in MAY_BE_CONSTANT:
+            res.append(("standstill", f"unchanged at {_de(last, 4)} {unit} for the whole period"))
+        elif live is None or abs(live - last) <= 1e-6 * max(1, abs(last)):
+            res.append(("frozen", f"unchanged at {_de(last, 4)} {unit} for the whole period, {live_text}"))
+    return res
+
+
+def _with_trend(points):
+    """Only the data points with a trend log according to the latest inventory; without an inventory, all of them."""
+    files = sorted(OUTPUT.glob("inventar_*_datenpunkte.csv"), key=lambda p: p.stat().st_mtime)
+    if not files:
+        return points, False
+    with open(files[-1], encoding="utf-8-sig", newline="") as fh:
+        ids = {r["dpid"] for r in csv.DictReader(fh, delimiter=";") if r.get("trend_vorhanden") == "ja"}
+    return [e for e in points if e["dpid"] in ids], True
+
+
+@mcp.tool()
+async def check_measurements(building: str, days: float = 7, search_term: str = "", max_points: int = 200) -> str:
+    """Script 20: find conspicuous sensors and meters of a building by their trends (read-only).
+    Sensors: faulty according to the station, frozen or implausible (e.g. room temperature below 5 °C). Meters: reading
+    falls, jumps or does not increase. Both: trend log that does not record. Suspicious ones are compared with the live value. Useful before evaluating consumption or trends.
+    The findings are only indications: a standstill can be normal if a plant is switched off.
+    `building`: building number, e.g. '68006841'. `days`: period up to now (1 to 60). `search_term`: only data points with
+    these words, e.g. 'Raumtemp' or 'Energie'. `max_points`: at most 400 per call, one query each (about 0.5 s).
+    Setpoints, limits and calculated values are skipped, data points without a trend log cannot be checked.
+    Findings as CSV in ausgabe/measurements_<building>_<time>.csv."""
+    def run():
+        period = float(days)
+        if not 1 <= period <= 60:
+            raise RuntimeError("'days' must be between 1 and 60.")
+        measured = [e for e in _building_points(building, search_term) if _sensor_kind(e)]
+        points, inventory = _with_trend(measured)
+        if not points:
+            return (f"No sensors or meters with a trend log found in building {building.strip()}"
+                    + (f" for '{search_term}'" if search_term.strip() else "") + f" ({len(measured)} without a trend log).")
+        checked = points[:_limit(max_points)]
+        t1 = int(time.time() * 1000)
+        t0 = int(t1 - period * 86400_000)
+
+        def trend(e):
+            values = _trend_reduced(e["dpid"], t0, t1, res=500)       # may start with the last value before t0
+            props = {}
+            if not values or t1 - _last_change(values) >= 24 * 3600_000 or _assess(e, _sensor_kind(e), values, t0, t1):
+                try:                                                   # suspicious -> compare with the live value
+                    props = _bacprops(e["dpid"])
+                except RuntimeError as err:
+                    if not str(err).startswith("no answer"):
+                        raise
+            return values, props
+        results, errors, stopped = _query_each(checked, trend)
+        findings, silent = [], 0
+        for e, (values, props) in results:
+            if not values and not inventory:        # probably no trend log at all
+                silent += 1
+                continue
+            findings += [(cat, e, text) for cat, text in _assess(e, _sensor_kind(e), values, t0, t1, props)]
+        name = _building_names().get(building.strip(), building.strip())
+        n_points = len({e["dpid"] for _, e, _ in findings})
+        z = [f"Sensors and meters in {name}, last {period:g} days: {len(results)} checked, {n_points} conspicuous"]
+        for cat, title in (("fault", "Sensor or meter faulty according to the station"), ("implausible", "Implausible values"),
+                           ("frozen", "Frozen values"), ("counter", "Meters with falling or jumping readings"),
+                           ("trend", "Trend differs from the live value or is empty (evaluations may be wrong)"),
+                           ("standstill", "Standstill (normal if the plant is switched off or nothing is consumed)")):
+            found = [(e, text) for c, e, text in findings if c == cat]
+            if found:
+                z += ["", f"{title} ({len(found)}):"]
+                z += [f"  {e['dpid']} | {str(e['bms_text']).strip()} | {text}" for e, text in found[:40]]
+                if len(found) > 40:
+                    z.append(f"  ... {len(found) - 40} more, see CSV")
+        z += ["", *_check_notes(points, checked, errors, stopped)]
+        if inventory and len(measured) > len(points):
+            z.append(f"{len(measured) - len(points)} more sensors and meters have no trend log and cannot be checked.")
+        if silent:
+            z.append(f"{silent} data points returned no values, probably without a trend log.")
+        z.append("The findings are indications from the trend, not a proof of a defect.")
+        out = OUTPUT / f"measurements_{building.strip()}_{_stamp()}.csv"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        with open(out, "w", encoding="utf-8-sig", newline="") as fh:
+            w = qa.CsvWriter(fh)
+            w.writerow(["dpid", "plain_text", "unit", "category", "finding"])
+            for cat, e, text in findings:
+                w.writerow([e["dpid"], str(e["bms_text"]).strip(), e.get("unit") or "", cat, text])
         return "\n".join(z + ["", f"CSV: {out}"])
     return await _error_text(run)
 
